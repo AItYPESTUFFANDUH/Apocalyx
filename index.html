@@ -5867,8 +5867,17 @@ async function quickPlay() {
 }
 
 /** Host ownership changed (host left or two hosts met): lowest selfId wins. */
+/** Only hosts send snap/lobby/start. If ours has gone quiet and someone else is sending them, follow that peer. */
+function followHost(from) {
+  if (G.role !== 'client' || !MP.welcomed) return;
+  const now = performance.now();
+  if (from === hostId) { MP.hostT = now; return; }
+  if (now - (MP.hostT || 0) < 3500) return;
+  releaseOwned(); hostId = from; MP.hostT = now;
+  P2P.send({ t: 'sync', n: myName(), sk: mySkin, bl: G.builds.filter((b) => String(b.id).startsWith('b' + myId + '_')).map((b) => ({ i: b.id, k: b.k, x: b.x, y: b.y, z: b.z, d: b.d, mt: b.mat })) }, from);
+}
 function electNewHost() {
-  const nh = electHost([P2P.selfId, ...P2P.peers]);
+  MP.hostT = performance.now(); const nh = electHost([P2P.selfId, ...P2P.peers]);
   if (nh === P2P.selfId) promoteToHost(); else { hostId = nh; showMsg('Host left - new host elected', 2200); }
 }
 function promoteToHost(quiet) {
@@ -5916,7 +5925,7 @@ function applySnap(m) {
     if (!a) { a = makeActor({ id: p.id, name: p.n, team: p.tm, bot: !!p.b, zmb: !!p.zb, zk: p.zk, sk: p.sk, remote: true, peer: !p.b }); if (a.zmb && p.zk) a.zk = p.zk; a.x = a.tx = p.x; a.y = a.ty = p.y; a.z = a.tz = p.z; a.yaw = a.tyaw = p.yw; a.px_ = p.x; a.pz_ = p.z; }
     if (a.zdel) { a.hp = p.hp; a.sev = p.sv | 0; if (!p.al && a.alive) { a.zdel = false; a.remote = true; a.alive = false; if (a.rig) a.rig.visible = false; } continue; }
     if (!a.zmb && !a.local && p.sk != null && (p.sk | 0) !== (a.sk | 0)) { a.sk = p.sk | 0; rebuildRig(a); }
-    if (!a.zmb && !a.local && a.rig && p.n && p.n !== a.name) nameActor(a, String(p.n).slice(0, 16));
+    if (!a.zmb && !a.local && a.rig && p.n && String(p.n).slice(0, 16) !== a.name) nameActor(a, String(p.n).slice(0, 16));
     a.tx = p.x; a.ty = p.y; a.tz = p.z; a.tyaw = p.yw; a.tpitch = p.pt; a.wid = p.w; a.crouching = !!p.c; a.spd = p.mv; a.hp = p.hp; a.buried = (p.em == null ? 1 : p.em) < 1; a.emerge = p.em == null ? 1 : p.em; a.kills = p.ks; a.deaths = p.ds; a.air = !!p.ar; a.rl = p.rl; a.sev = p.sv | 0; a.limp = p.lp || 0; a.dormant = !!p.dm; if (a.dormant) a.crouching = true;
     if (p.al && !a.alive) { a.alive = true; a.rd = null; a.x = p.x; a.y = p.y; a.z = p.z; }
     else if (!p.al && a.alive) { a.alive = false; if (a.rig) a.rig.visible = false; }
@@ -5941,13 +5950,13 @@ function onNet(m, from) {
         balanceBots(); balanceParty(false); syncRoomMeta(); feed(`<span style="color:#9fb0c4">${esc(a.name)} joined</span>`);
       }
       setTimeout(() => { try { sendItemsTo(from); } catch (e) { /* ignore */ } }, 600);
-      P2P.send({ t: 'welcome', id: from, team: a.team, name: a.name, map: specOf(), skill: G.skill, room: MP.code, sp: a.spawnPt || null, lobby: MP.lobby ? 1 : 0, wreck: G.wreck && !MP.open ? G.wreck.save() : null }, from); if (MP.lobby) lobbySync(); break;
+      P2P.send({ t: 'welcome', tod: G.tod, id: from, team: a.team, name: a.name, map: specOf(), skill: G.skill, room: MP.code, sp: a.spawnPt || null, lobby: MP.lobby ? 1 : 0, wreck: G.wreck && !MP.open ? G.wreck.save() : null }, from); if (MP.lobby) lobbySync(); break;
     }
     case 'welcome': {
       if (G.role === 'host' && MP.probe && m.id === myId) { yieldTo(from); MP.probe = false; }
       if (G.role !== 'client' || MP.welcomed || m.id !== myId) break;
-      MP.welcomed = true; MP.joining = null; hostId = from; MP.code = m.room || MP.code; clearInterval(MP.joinTimer);
-      G.skill = m.skill || 0.6; MP.probe = false; MP.handoff = null;
+      MP.welcomed = true; MP.hostT = performance.now(); MP.joining = null; hostId = from; MP.code = m.room || MP.code; clearInterval(MP.joinTimer);
+      if (Number.isFinite(m.tod) && !MP.open) G.tod = m.tod; G.skill = m.skill || 0.6; MP.probe = false; MP.handoff = null;
       if (MP.open && G.me && G.level) { setMpStatus('Region connected'); showMsg('Survivors nearby - joined their region', 2200); break; }   // same seeded world: keep the level and the player
       loadLevel(m.map || { idx: 0 });
       const a = makeActor({ id: myId, name: m.name, team: m.team, local: true }); G.me = a; resetLoadout(a); respawn(a); if (m.sp) { placeAt(a, m.sp); a.spawnAt = null; }
@@ -5957,6 +5966,12 @@ function onNet(m, from) {
       enterPlay(); showMsg('Joined room ' + MP.code, 2500); break;
     }
     case 'full': if (MP.open && MP.region && (MP.probe || (G.role === 'client' && !MP.welcomed))) { P2P.leaveGame(); enterRegion([MP.region.rx, MP.region.rz], MP.region.shard + 1); break; } setMpStatus('Room is full (6/6)', true); if (G.role === 'client' && !MP.welcomed) { clearInterval(MP.joinTimer); leaveRoom(); } break;
+    case 'sync': {
+      if (G.role !== 'host' || MP.probe || !G.level) break;
+      for (const b of (Array.isArray(m.bl) ? m.bl.slice(0, 260) : [])) if (!G.builds.some((o) => o.id === b.i)) { try { netBuild({ t: 'bd', i: b.i, k: b.k, x: b.x, y: b.y, z: b.z, d: b.d, mt: b.mt }, from); } catch (e) { console.warn('sync', e); } }
+      const a = getActor(from); if (a && m.sk != null && (m.sk | 0) !== (a.sk | 0)) { a.sk = m.sk | 0; rebuildRig(a); }
+      sendItemsTo(from); break;
+    }
     case 'st': { // client state (host only)
       if (G.role !== 'host') break;
       if (m.cd) { const c = G.cars.get(m.cd); if (c && c.drv === from) { c.x = c.tx = m.p[0] - 0; c.z = c.tz = m.p[2]; c.y = c.ty = m.p[1] - 0.55; c.yaw = c.tyaw = m.cy || c.yaw; } }
@@ -5969,7 +5984,7 @@ function onNet(m, from) {
     }
     case 'snap': {
       if (G.role === 'host') { if (from < myId) yieldTo(from); break; }   // two hosts: lowest id keeps the room
-      if (G.role === 'client' && from === hostId && G.me) applySnap(m);
+      followHost(from); if (G.role === 'client' && from === hostId && G.me) applySnap(m);
       break;
     }
     case 'shot': {
@@ -6041,6 +6056,7 @@ function onNet(m, from) {
     case 'sev': { const v = getActor(m.id); if (v && from === hostId) severLimb(v, m.l, m.d || [0, 0, 0], null, true); break; }
     case 'it+': case 'it-': case 'itd': case 'itg': case 'itok': case 'pl': case 'plq': case 'arm': case 'its': netItems(m, from); break;
     case 'cen': case 'cex': case 'cst': netCars(m, from); break;
+    case 'closed': if (from === hostId && G.role === 'client') worldClosed(); break;
     case 'kick': if (from === hostId && G.role === 'client') kickedAfk(); break;
     case 'ufo': case 'uh': case 'ufox': case 'zap': case 'zapreq': netUfo(m, from); break;
     case 'tf': case 'bd': case 'dg': case 'bx': netBuild(m, from); break;
@@ -6061,8 +6077,8 @@ function onNet(m, from) {
       if (a.local) respawn(a); else { a.alive = true; a.hp = a.maxHp || 100; a.rd = null; if (a.rig) a.rig.visible = true; }
       break;
     }
-    case 'lobby': if (from === hostId && MP.lobby && G.role === 'client' && Array.isArray(m.n)) showLobby(m.n.slice(0, 8).map((x) => String(x).slice(0, 16))); break;
-    case 'start': if (from === hostId && MP.lobby && G.role === 'client') clientStart(m); break;
+    case 'lobby': followHost(from); if (from === hostId && MP.lobby && G.role === 'client' && Array.isArray(m.n)) showLobby(m.n.slice(0, 8).map((x) => String(x).slice(0, 16))); break;
+    case 'start': followHost(from); if (from === hostId && MP.lobby && G.role === 'client') clientStart(m); break;
     case 'map': {
       if (from !== hostId) break;
       loadLevel(m.map || { idx: 0 }); for (const a of G.actors.values()) { a.rd = null; if (a.local) respawn(a); }
@@ -6536,11 +6552,11 @@ function netItems(m, from) {
     case 'pl': if (G.role === 'client') { structAt(m.k, m.x, m.y, m.z, m.r, m.id); if (m.o === myId && m.k === 'tent' && G.me) G.me.tent = { x: m.x, y: m.y, z: m.z }; } break;
     case 'plq': if (G.role === 'host') { const a = getActor(from); if (a && a.alive) { const s = structAt(m.k, m.x, floorUnder(m.x, m.z, a.y + 0.3), m.z, m.r); P2P.send({ t: 'pl', k: m.k, id: s.id, x: m.x, y: s.y, z: m.z, r: m.r, o: from }); } } break;
     case 'arm': if (G.role === 'host') { const a = getActor(from); if (a) a.armor = clamp(+m.n || 0, 0, 250); } break;
-    case 'its': if (G.role === 'client') { for (const i of m.l) addItem(i.i, i.k, i.x, i.y, i.z, { w: i.w, n: i.n }); for (const s of m.s) structAt(s.k, s.x, s.y, s.z, s.r, s.id); for (const f of m.f || []) G.level.felled.add(f); G.level.restoreDug(m.d || []); for (const b of m.bl || []) if (!G.builds.some((o) => o.id === b.i)) makeBuild(b.k, b.x, b.y, b.z, b.d, b.i, b.mt); } break;
+    case 'its': if (G.role === 'client') { for (const i of m.l) if (!G.items.has(i.i)) addItem(i.i, i.k, i.x, i.y, i.z, { w: i.w, n: i.n }); for (const s of m.s) if (!G.structs.some((o) => o.id === s.id)) structAt(s.k, s.x, s.y, s.z, s.r, s.id); for (const f of m.f || []) G.level.felled.add(f); for (const k of m.br || []) G.level.broken.add(k); G.level.restoreDug(m.d || []); for (const b of m.bl || []) if (!G.builds.some((o) => o.id === b.i)) makeBuild(b.k, b.x, b.y, b.z, b.d, b.i, b.mt); } break;
   }
 }
 function sendItemsTo(id) {
-  P2P.send({ t: 'its', l: [...G.items.values()].filter((i) => i.rest).map((i) => ({ i: i.id, k: i.k, x: +i.x.toFixed(2), y: +i.y.toFixed(2), z: +i.z.toFixed(2), w: i.w, n: i.n })), f: [...G.level.felled], d: [...G.level.dug.values()], bl: G.builds.map((b) => ({ i: b.id, k: b.k, x: b.x, y: b.y, z: b.z, d: b.d, mt: b.mat })), s: G.structs.map((s) => ({ id: s.id, k: s.k, x: s.x, y: s.y, z: s.z, r: s.ry })) }, id);
+  P2P.send({ t: 'its', l: [...G.items.values()].filter((i) => i.rest).map((i) => ({ i: i.id, k: i.k, x: +i.x.toFixed(2), y: +i.y.toFixed(2), z: +i.z.toFixed(2), w: i.w, n: i.n })), f: [...G.level.felled], br: [...G.level.broken], d: [...G.level.dug.values()], bl: G.builds.map((b) => ({ i: b.id, k: b.k, x: b.x, y: b.y, z: b.z, d: b.d, mt: b.mat })), s: G.structs.map((s) => ({ id: s.id, k: s.k, x: s.x, y: s.y, z: s.z, r: s.ry })) }, id);
 }
 
 /* ================================================================== */
@@ -7066,7 +7082,7 @@ function bmClose(commit) { const b = G.bm; if (!b) return; G.bm = null; $('build
 /* ================================================================== */
 /* Match lifecycle                                                     */
 /* ================================================================== */
-function endMatch() { try { svSave(); } catch (e) { /* ignore */ } G.save = null; G.svT = 0; G.afk = null; G.tp = false; G.tut = null; $('tutBox').style.display = 'none'; if (typeof mapOn !== 'undefined' && mapOn) toggleMap(false); if (chatOpen) closeChat(false);
+function endMatch() { try { svSave(); } catch (e) { /* ignore */ } try { unhostWorld(); } catch (e) { console.warn('unhost', e); } G.save = null; G.svT = 0; G.afk = null; G.tp = false; G.tut = null; $('tutBox').style.display = 'none'; if (typeof mapOn !== 'undefined' && mapOn) toggleMap(false); if (chatOpen) closeChat(false);
   leaveRoom();
   for (const a of [...G.actors.values()]) removeActor(a);
   clearItems(); clearCars(); for (const f of G.fallers) scene.remove(f.g); G.fallers.length = 0; for (const b of G.builds) scene.remove(b.mesh); G.builds.length = 0; G.bm = null; ghostClear(); if ($('buildMenu')) $('buildMenu').style.display = 'none'; G.hand.f = false; G.hand.using = false; G.demo = null; clearWreck(); G.me = null; clearNades(); ragdolls.clear(); fx.clear(); G.later.length = 0;
@@ -7101,7 +7117,7 @@ function svCollect() {
   const d = { v: 1, id: G.save.id, name: G.save.name, mp: !!G.save.mp, seed: L.seed, solo: !!G.solo, t: Date.now(), tod: G.tod,
     me: { x: me.x, y: me.y, z: me.z, yaw: me.yaw, hp: me.hp, armor: me.armor || 0, cur: me.cur, owned: me.owned ? [...me.owned] : null, inv: me.inv.map((i) => [i.mag, i.res]), slotSel: me.slotSel, held: me.held ? { k: me.held.k, n: me.held.n, w: me.held.w } : null, kills: me.kills || 0 } };
   if (G.wreck) d.wreck = G.wreck.save();
-  if (!G.mp) {
+  if (!G.mp || !G.save.mp) {
     d.felled = [...L.felled]; d.dug = [...L.dug.values()]; d.broken = [...L.broken];
     d.builds = G.builds.map((b) => ({ k: b.k, x: b.x, y: b.y, z: b.z, d: b.d, mat: b.mat, hp: b.hp }));
     d.structs = G.structs.map((t) => ({ k: t.k, x: t.x, y: t.y, z: t.z, ry: t.ry }));
@@ -7200,6 +7216,42 @@ $('btnQuit').addEventListener('click', () => {
   quitToMenu();
 });
 
+/* ---- open your own saved world to friends, and close it again ---- */
+const ownWorld = () => !!(G.save && !G.save.mp && G.gm === 'world' && !G.tut && G.me && G.level);
+function setLocalId(id) {
+  const me = G.me, old = me.id; G.actors.delete(old); me.id = id; myId = id; G.actors.set(id, me);
+  if (G.wreck && G.wreck.racks) for (const r of G.wreck.racks) if (r.owner === old) r.owner = id;
+}
+let hostBusy = false;
+async function hostWorld() {
+  if (hostBusy || G.mp || !ownWorld()) return;
+  const me = G.me; hostBusy = true; showMsg('Opening your world to friends ...', 4000);
+  let ok = false; try { ok = await ensureP2P(); } finally { hostBusy = false; }
+  if (G.me !== me || G.mp || !ownWorld()) return;   // left that world while the library was loading
+  if (!ok) { showMsg('Could not go online - check your connection', 3500); return; }
+  if (G.drive) exitCar(true);
+  MP.code = makeCode(); MP.pub = !!$('chkPublic').checked; MP.spec = { gm: 'world', seed: G.level.seed }; MP.welcomed = true; MP.open = false; MP.probe = false; MP.lobby = false;
+  MP.roomName = (myName() + "'s world").slice(0, 24);
+  setLocalId(P2P.selfId); me.name = myName(); G.role = 'host'; G.mp = true; hostId = myId; G.afk = null;
+  P2P.joinGame(MP.code, netHandlers);
+  balanceBots(); balanceParty(false); syncRoomMeta(); CG.showInvite({ roomId: MP.code }); refreshPauseTools();
+  showMsg('Hosting - room code ' + MP.code + ' (Esc for the invite link)', 6000);
+}
+function unhostWorld() {
+  if (!G.mp || G.role !== 'host' || !ownWorld()) return;
+  const code = MP.code; P2P.send({ t: 'closed' }); P2P.advertise(null);
+  setTimeout(() => { if (P2P.code === code) P2P.leaveGame(); }, 400);   // give the goodbye time to arrive
+  for (const z of G.actors.values()) if (z.owner) releaseZ(z);
+  for (const a of [...G.actors.values()]) if (!a.local && !a.bot && !a.zmb) removeActor(a);
+  setLocalId(0); G.me.name = 'You'; G.role = 'sp'; G.mp = false; hostId = null; MP.code = ''; MP.welcomed = false; G.afk = null;
+  CG.leftRoom(); CG.hideInvite(); refreshPauseTools(); balanceParty(true); svSave();
+}
+function worldClosed() {
+  quitToMenu();
+  const d = document.createElement('div'); d.textContent = 'The host closed their world.'; d.style.cssText = 'position:fixed;left:50%;top:18px;transform:translateX(-50%);background:rgba(20,40,70,.94);color:#fff;padding:12px 18px;border-radius:8px;font:600 15px sans-serif;z-index:99';
+  document.body.appendChild(d); setTimeout(() => d.remove(), 6000);
+}
+
 /** Extra pause-menu controls for the room host (change map) + invite box. */
 const mpTools = document.createElement('div');
 mpTools.style.cssText = 'display:none;gap:8px;align-items:center;flex-wrap:wrap;justify-content:center;background:rgba(0,0,0,.3);padding:8px';
@@ -7218,7 +7270,15 @@ function hostSetMap(spec, why) {
 }
 $('btnMpMap').addEventListener('click', () => hostSetMap({ idx: +$('selMpMap').value, gm: $('selMpMode').value, seed: 1 + Math.floor(Math.random() * 2147483000) }));
 $('btnMpCustom').addEventListener('click', () => { if (G.editorMap) hostSetMap({ custom: G.editorMap, gm: $('selMpMode').value }); else showMsg('Make a map in the editor first'); });
-function refreshPauseTools() { mpTools.style.display = G.role === 'host' ? 'flex' : 'none'; showInvite(G.mp ? MP.code : ''); }
+const btnHost = document.createElement('button'); btnHost.id = 'btnHostWorld';
+$('btnQuit').parentNode.insertBefore(btnHost, $('btnQuit'));
+btnHost.addEventListener('click', () => { if (performance.now() - (G.pausedAt || 0) < 500) return; if (G.mp) { unhostWorld(); showMsg('Stopped hosting - this world is private again', 3000); } else hostWorld(); });
+function refreshPauseTools() {
+  const own = ownWorld();
+  btnHost.style.display = own && (!G.mp || G.role === 'host') ? '' : 'none'; btnHost.textContent = G.mp ? 'Stop hosting' : 'Host this world';
+  mpTools.style.display = G.role === 'host' && !own ? 'flex' : 'none';   // changing map would overwrite your saved world
+  showInvite(G.mp ? MP.code : '');
+}
 const copyBtn = $('btnCopyLink');
 if (copyBtn) copyBtn.addEventListener('click', () => {
   const el = $('inviteLink'), txt = el.value; el.select();
@@ -7999,7 +8059,7 @@ $('btnPlay').addEventListener('click', () => playGame(false));
 $('btnSolo').addEventListener('click', () => playGame(true));
 function renderWorlds() {
   const ix = svIdx(), box = $('worldList'); const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
-  box.innerHTML = ix.length ? ix.map((w) => `<div class="wrow"><div><b>${esc(w.name)}</b><small>${w.mp ? 'multiplayer \u00b7 gear restores when you rejoin' : 'singleplayer'} \u00b7 saved ${ago(w.t)}</small></div>${w.mp ? '' : `<button data-wplay="${w.id}">Play</button>`}<button data-wren="${w.id}">Rename</button><button data-wdel="${w.id}" class="x">\u2715</button></div>`).join('') : '<div class="hint">No saved worlds yet. Start a world and it saves itself every few seconds, and when you quit.</div>';
+  box.innerHTML = ix.length ? ix.map((w) => `<div class="wrow"><div><b>${esc(w.name)}</b><small>${w.mp ? 'multiplayer \u00b7 gear restores when you rejoin' : 'singleplayer'} \u00b7 saved ${ago(w.t)}</small></div>${w.mp ? '' : `<button data-wplay="${w.id}">Play</button><button data-whost="${w.id}">Host</button>`}<button data-wren="${w.id}">Rename</button><button data-wdel="${w.id}" class="x">\u2715</button></div>`).join('') : '<div class="hint">No saved worlds yet. Start a world and it saves itself every few seconds, and when you quit.</div>';
 }
 function svRename(id, name) {
   name = String(name || '').replace(/[<>&"]/g, '').trim().slice(0, 28); if (!name) return;
@@ -8016,8 +8076,9 @@ function editWorldName(btn) {
 $('btnTitleWorlds').addEventListener('click', () => { renderWorlds(); $('worldsOv').style.display = 'flex'; });
 $('worldsOv').addEventListener('click', (e) => {
   if (e.target.id === 'worldsOv' || e.target.id === 'worldsClose') { $('worldsOv').style.display = 'none'; return; }
-  const p = e.target.closest('[data-wplay]'), d = e.target.closest('[data-wdel]'), r = e.target.closest('[data-wren]');
+  const h = e.target.closest('[data-whost]'), p = e.target.closest('[data-wplay]'), d = e.target.closest('[data-wdel]'), r = e.target.closest('[data-wren]');
   if (r) { if (r.dataset.saving) { svRename(r.dataset.wren, r.closest('.wrow').querySelector('input').value); renderWorlds(); } else editWorldName(r); }
+  else if (h) { $('worldsOv').style.display = 'none'; introSeen = true; startSP({ gm: 'world', saveId: h.dataset.whost }); hostWorld(); }
   else if (p) { $('worldsOv').style.display = 'none'; introSeen = true; startSP({ gm: 'world', saveId: p.dataset.wplay }); }
   else if (d) { svDel(d.dataset.wdel); renderWorlds(); }
 });
@@ -8580,6 +8641,15 @@ window.__game = { ACH, achStat, achData: () => achData, svSave, svIdx, svGet, en
 
 window.addEventListener('pointerdown', () => sound.init(), { once: true });          // audio needs a user gesture
 document.addEventListener('visibilitychange', () => { const c = sound.ctx; if (!c || !c.suspend) return; (document.hidden ? c.suspend() : c.resume()).catch(() => {}); });
+function hiddenTick() {
+  if (!document.hidden || !G.mp || !G.me || !G.level) return;
+  last = performance.now();
+  try { if (G.cine) { if (!MP.lobby) netTick(); } else if (G.mode === 'play') update(0.05); } catch (e) { console.warn('background tick', e); }
+}
+try {
+  const w = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 50)'], { type: 'text/javascript' })));
+  w.onmessage = hiddenTick; w.onerror = () => setInterval(hiddenTick, 50);
+} catch (e) { setInterval(hiddenTick, 50); }
 window.addEventListener('beforeunload', () => { try { P2P.leaveGame(); } catch (e) { /* ignore */ } });
 
 /* ---- CrazyGames: mute + chat settings, account name, joining friends ---- */
