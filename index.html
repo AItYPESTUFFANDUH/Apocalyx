@@ -158,6 +158,13 @@
   #skinList { display:flex; flex-direction:column; gap:4px; }
   .skinCard { display:flex; align-items:center; gap:10px; padding:2px 8px; cursor:pointer; background:rgba(255,255,255,.05); border:2px solid transparent; font-size:13px; font-weight:700; }
   .skinCard:hover { background:rgba(255,255,255,.12); } .skinCard.on { border-color:var(--accent); background:rgba(79,242,255,.18); }
+  #skinPanel:has(.skinMake) { width:200px; }
+  #title.ui #skinList button.skinCard { clip-path:none; text-align:left; text-transform:none; letter-spacing:0; margin:0; color:inherit; flex:none; }
+  .skinMake { display:flex; flex-direction:column; gap:8px; padding:8px 2px; max-width:190px; }
+  .mkRow { display:flex; flex-wrap:wrap; gap:4px; align-items:center; } .mkRow small { width:100%; opacity:.75; font-size:10px; letter-spacing:.16em; text-transform:uppercase; text-align:left; }
+  #title.ui .skinMake button.mkSw { width:19px; height:19px; min-width:0; padding:0; border:2px solid rgba(255,255,255,.18); border-radius:4px; clip-path:none; cursor:pointer; }
+  #title.ui .skinMake button.mkSw.on { border-color:#fff; box-shadow:0 0 8px #4ff2ff; }
+  #title.ui .skinMake button.mkGen { flex:1; padding:5px 0; font-size:12px; clip-path:none; margin:0; } #title.ui .skinMake button.mkGen.on { background:#4ff2ff; color:#04121c; }
   .skinCard canvas { width:24px; height:39px; image-rendering:pixelated; } .skinCard small { display:block; font-weight:500; opacity:.6; font-size:10px; letter-spacing:.1em; }
   #chatLog { position:absolute; left:18px; top:70px; height:170px; width:340px; max-height:170px; overflow:hidden; display:flex; flex-direction:column; justify-content:flex-end; gap:2px; pointer-events:none; font-size:13px; text-shadow:0 1px 2px #000,0 0 4px #000; }
   #tutBox { position:absolute; left:18px; top:290px; width:300px; padding:8px 10px; background:rgba(0,20,6,.78); border:1px solid #2ecc40; border-left:4px solid #2ecc40; font-size:12px; display:none; max-height:60vh; overflow:hidden; }
@@ -2762,12 +2769,12 @@ class Sound {
   }
   /** Must be called from a user gesture (click) once. */
   init() {
-    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
+    if (this.ctx) { if (this.ctx.state !== 'running' && this.ctx.state !== 'closed' && !document.hidden) this.ctx.resume().catch(() => {}); return; }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     this.ctx = new AC();
     this.master = this.ctx.createGain(); this.master.gain.value = window.__muted ? 0 : this.vol;
-    if (this.ctx.createDynamicsCompressor) { const cp = this.ctx.createDynamicsCompressor(); cp.threshold.value = -16; cp.knee.value = 12; cp.ratio.value = 5; cp.attack.value = 0.002; cp.release.value = 0.18; this.master.connect(cp); cp.connect(this.ctx.destination); } else this.master.connect(this.ctx.destination);
+    if (this.ctx.createDynamicsCompressor) { const cp = this.ctx.createDynamicsCompressor(); cp.threshold.value = -16; cp.knee.value = 12; cp.ratio.value = 5; cp.attack.value = 0.002; cp.release.value = 0.18; this.master.connect(cp); cp.connect(this.ctx.destination); if (this.ctx.createAnalyser) { this.probe = this.ctx.createAnalyser(); this.probe.fftSize = 256; this.probeData = new Float32Array(256); cp.connect(this.probe); } } else this.master.connect(this.ctx.destination);
     const len = this.ctx.sampleRate; this.noise = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
     const d = this.noise.getChannelData(0); for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
     this.loadAll();
@@ -2789,7 +2796,9 @@ class Sound {
   }
   /** play(name, {pos:{x,z}, vol, rate}) - pos makes the sound positional (volume + stereo pan). */
   play(name, o = {}) {
-    const ctx = this.ctx; if (!ctx || this.active > 28) return;
+    const ctx = this.ctx; if (!ctx) return;
+    // voices expire by clock, so one failed or lost sound can never leave the limit stuck full
+    const nowMs = performance.now(); this.ends = (this.ends || []).filter((t) => t > nowMs); if (this.ends.length > 28) return;
     let gain = o.vol == null ? 1 : o.vol; let pan = o.pan || 0;
     if (o.pos) {
       const dx = o.pos.x - this.lx, dz = o.pos.z - this.lz, d = Math.hypot(dx, dz) || 0.001;
@@ -2804,16 +2813,32 @@ class Sound {
     if (ctx.createStereoPanner) { const p = ctx.createStereoPanner(); p.pan.value = pan; out.connect(p); tail = p; }
     if (far) { const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = Math.max(1200, 9000 - Math.hypot(o.pos.x - this.lx, o.pos.z - this.lz) * 120); tail.connect(lp); tail = lp; }
     tail.connect(this.master);
-    const rate = o.rate || 1 + (Math.random() - 0.5) * 0.06;
+    let rate = o.rate || 1 + (Math.random() - 0.5) * 0.06; if (!Number.isFinite(rate) || rate <= 0) rate = 1;
     const buf = this.buffers[name];
-    this.active++;
-    if (buf) {
-      const s = ctx.createBufferSource(); s.buffer = buf; s.playbackRate.value = rate; s.connect(out);
-      s.onended = () => { this.active--; }; s.start();
-    } else {
-      const dur = this.synth(SYN[name] || SYN.hit, out, rate);
-      setTimeout(() => { this.active--; }, dur * 1000 + 50);
-    }
+    let dur = 1;
+    try {
+      if (buf) { const s = ctx.createBufferSource(); s.buffer = buf; s.playbackRate.value = rate; s.connect(out); s.start(); dur = buf.duration / rate; }
+      else dur = this.synth(SYN[name] || SYN.hit, out, rate);
+    } catch (e) { console.warn('sound', name, e); }
+    if (!Number.isFinite(dur) || dur <= 0) dur = 1;
+    this.ends.push(nowMs + dur * 1000 + 50);
+    setTimeout(() => { try { out.disconnect(); tail.disconnect(); } catch (e) { /* gone */ } }, dur * 1000 + 1500);   // free finished nodes
+  }
+  /** called once a second: wake a paused audio engine, or rebuild one that has died */
+  health() {
+    const c = this.ctx; if (!c || document.hidden) { this.stuck = 0; return; }
+    if (c.state === 'closed') { this.rebuild(); return; }
+    if (c.state !== 'running') { c.resume().catch(() => {}); this.stuck = 0; return; }
+    this.stuck = c.currentTime === this.lastTime ? (this.stuck || 0) + 1 : 0; this.lastTime = c.currentTime;
+    let bad = false; if (this.probe) { this.probe.getFloatTimeDomainData(this.probeData); bad = !Number.isFinite(this.probeData[0]) || !Number.isFinite(this.probeData[this.probeData.length - 1]); }
+    if (this.stuck >= 4 || bad) this.rebuild();
+  }
+  rebuild() {
+    const old = this.ctx; this.ctx = null; this.master = null; this.probe = null; this.wind = null; this.rainN = null; this.ends = []; this.stuck = 0; this.lastTime = -1;
+    if (this.eng) this.eng.clear(); if (this.hm) this.hm.clear();
+    try { if (old && old.state !== 'closed') old.close().catch(() => {}); } catch (e) { /* ignore */ }
+    if (this.onRebuild) this.onRebuild();
+    this.init();
   }
   /* ---- procedural fallback synth; returns approx duration in seconds ---- */
   _noise(out, t, dur, f0, f1, amp, type = 'lowpass') {
@@ -4263,7 +4288,21 @@ function makeTag(name, team) {
   s.scale.set(1.6, 0.4, 1); s.position.set(0, 2.25, 0); return s;
 }
 
-let mySkin = 0; try { mySkin = Math.max(0, Math.min(SKINS.length - 1, +store.getItem('ts_skin') || 0)); } catch (e) { /* ignore */ }
+/* a self-made survivor is packed into one number (CUSTOM + choices), so it travels over multiplayer like any other skin */
+const CUSTOM = 0x40000000;
+const LOOK_PARTS = [   // [key, label, bit position, colours]
+  ['shirt', 'Shirt', 1, [0x2f6f4f, 0x8a2f2f, 0xd0a030, 0xb04a8a, 0x2a8fa0, 0x7a4a2a, 0x4a4f9a, 0xc0602a, 0x6a7a3a, 0x8d8f96, 0x1c1e24, 0xe8e8e8, 0xd62828, 0x2563eb, 0x22a447, 0x7c3aed]],
+  ['pants', 'Pants', 5, [0x30343f, 0x1f2430, 0x3a4a63, 0x4a3f2f, 0x2d2f55, 0x111214, 0x6b6e57, 0x9a8a6a]],
+  ['skin', 'Skin', 8, [0xf6d7bd, 0xe8c39e, 0xe2b48a, 0xd2a679, 0xb9855c, 0x9a6a46, 0x8a5a3c, 0x5c3a28]],
+  ['hair', 'Hair', 11, [0x14100c, 0x3b2a1a, 0x7a3b1c, 0xa8481e, 0xb98a3c, 0xe6d28a, 0x77706a, 0x2a5fd0]],
+];
+const customLook = (sk) => { const o = { n: 'My Survivor', girl: !!(sk & 1) }; for (const [key, , bit, cols] of LOOK_PARTS) o[key] = cols[(sk >> bit) % cols.length]; return o; };
+let mySkin = 0, myCustom = CUSTOM;
+try {
+  const v = +store.getItem('ts_skin') || 0, c = +store.getItem('ts_custom') || 0;
+  if (c >= CUSTOM) myCustom = CUSTOM | (c & 0x3fff);
+  mySkin = v >= CUSTOM ? CUSTOM | (v & 0x3fff) : Math.max(0, Math.min(SKINS.length - 1, v));
+} catch (e) { /* ignore */ }
 /** colours/hair for an actor's body: zombie kind, chosen skin (free-for-all style modes) or null = team colours */
 function lookOf(a) {
   if (a.zmb) return { ...(ZLOOK[a.zk] || ZLOOK.w), zk: a.zk };
@@ -4309,7 +4348,7 @@ function newWS() {
 function resetLoadout(me) {
   me.inv = WEAPONS.map((w) => ({ mag: w.mag || 0, res: w.type === 'gun' ? Math.round((w.res || 0) * UPM.ammo()) : (w.res || 0) }));
   me.slotSel = [0, 5, 1, 0, 9];          // remembered weapon per slot (1 primary, 2 secondary, 3 knife, 4 grenade)
-  const pistol = G.gm === 'world' ? (me.deaths > 0 ? [1, 2, 3, 10, 11][Math.floor(Math.random() * 5)] : 2) : 2;   // Infinite World: a new life is a new person with a random handgun
+  const pistol = G.gm === 'world' && !G.tut ? [1, 2, 3, 10, 11][Math.floor(Math.random() * 5)] : 2;   // Infinite World: a new life is a new person with a random handgun
   me.owned = G.gm === 'world' ? new Set([0, 20, pistol]) : null;
   if (me.owned) { me.slotSel = [0, 0, pistol, 0, 9]; me.inv[9].res = 0; me.inv[pistol].res = Math.round(me.inv[pistol].res * 0.6); }
   me.cur = me.owned ? pistol : 5; me.ws = newWS(); me.ws.swapT = me.ws.swapDur; showViewModel(); buildInventoryHUD();
@@ -6307,6 +6346,12 @@ function makeItemMesh(k, w) {
   return g;
 }
 function itemLevelY(x, z) { return G.level.surfaceY ? G.level.surfaceY(x, z) : 0; }
+/** top of whatever is under a point at height y: upstairs floors and built pieces count, ceilings above do not */
+function floorUnder(x, z, y) {
+  const L = G.level, g = L.groundAt ? L.groundAt(x, z, y + 0.35) : 0;
+  return L.terrainH && g < L.terrainH(x, z) - 0.05 ? L.surfaceY(x, z) : g;
+}
+const solidAt = (x, y, z) => { const L = G.level, l = L.nearby ? L.nearby(x, z, x, z, []) : []; return l.find((b) => x > b.x0 && x < b.x1 && z > b.z0 && z < b.z1 && y > b.y0 + 0.01 && y < b.y1 - 0.01) || null; };
 function addItem(id, k, x, y, z, o = {}) {
   if (G.items.has(id)) return G.items.get(id);
   const mesh = makeItemMesh(k, o.w); mesh.position.set(x, y + 0.15, z); mesh.rotation.y = o.ry != null ? o.ry : Math.random() * 6.28; scene.add(mesh);
@@ -6325,7 +6370,8 @@ function spawnItem(k, x, z, o = {}) {
 /** any peer: drop / throw (host decides the id) */
 function dropItem(k, o = {}) {
   const me = G.me; if (!me) return;
-  const sy = Math.sin(me.yaw), cy = Math.cos(me.yaw), sp = o.speed || 2.2, x = me.x - sy * 0.6, z = me.z - cy * 0.6, y = me.y + 1.35;
+  const sy = Math.sin(me.yaw), cy = Math.cos(me.yaw), sp = o.speed || 2.2, y = me.y + 1.35; let x = me.x - sy * 0.6, z = me.z - cy * 0.6;
+  if (solidAt(x, y, z)) { x = me.x; z = me.z; }   // facing a wall: drop at your feet, on your side of it
   const o2 = { w: o.w, n: o.n, th: o.th, by: myId, y, vx: -sy * sp + me.v.x * 0.5, vz: -cy * sp + me.v.z * 0.5, vy: (o.up != null ? o.up : 1.2) + Math.sin(me.pitch) * sp };
   if (isAuth()) spawnItem(k, x, z, o2); else if (hostId) P2P.send({ t: 'itd', k, x, z, ...o2 }, hostId);
 }
@@ -6340,12 +6386,12 @@ function takeHeld(h) {
 }
 function structAt(k, x, y, z, ry, id) {
   const g = new THREE.Group(), s = { id: id || (k + (itemSeq++)), k, x, y, z, ry, mesh: g, t0: T };
-  if (k === 'tent') { const c = 0x56603f; g.add(ibox(2.6, 0.05, 2.2, 0x3a3326, 0, 0.03, 0)); for (const sx of [-1, 1]) { const p = ibox(0.05, 1.9, 2.2, c, sx * 0.62, 0.78, 0); p.rotation.z = -sx * 0.62; g.add(p); } g.add(ibox(0.06, 0.06, 2.3, 0x2a2a20, 0, 1.4, 0), ibox(1.1, 1.1, 0.04, 0x1d2016, 0, 0.55, 1.1)); }
+  if (k === 'tent') { const c = 0x56603f; g.add(ibox(2.6, 0.05, 2.2, 0x3a3326, 0, 0.03, 0)); for (const sx of [-1, 1]) { const p = ibox(0.05, 1.9, 2.2, c, sx * 0.62, 0.78, 0); p.rotation.z = sx * 0.62; g.add(p); } g.add(ibox(0.06, 0.06, 2.3, 0x2a2a20, 0, 1.4, 0), ibox(1.1, 1.1, 0.04, 0x1d2016, 0, 0.55, 1.1)); }
   else { for (let i = 0; i < 8; i++) { const a = i / 8 * 6.283; g.add(ibox(0.28, 0.24, 0.28, 0x6b6b66, Math.cos(a) * 0.62, 0.12, Math.sin(a) * 0.62, a)); } g.add(ibox(0.7, 0.09, 0.09, 0x4a2f19, 0, 0.12, 0, 0.5), ibox(0.7, 0.09, 0.09, 0x5a3b20, 0, 0.2, 0, -0.7), ibox(0.7, 0.09, 0.09, 0x3a2515, 0, 0.28, 0, 1.4)); s.fire = true; }
   g.position.set(x, y, z); g.rotation.y = ry; scene.add(g); G.structs.push(s); return s;
 }
 function placeStruct(k, x, z, ry, from) {
-  const y = itemLevelY(x, z);
+  const a_ = (from != null && getActor(from)) || G.me, y = a_ ? floorUnder(x, z, a_.y + 0.3) : itemLevelY(x, z);
   if (isAuth()) { const s = structAt(k, x, y, z, ry); if (from != null && from === myId) { if (k === 'tent') G.me.tent = { x, y, z }; } if (G.role === 'host') P2P.send({ t: 'pl', k, id: s.id, x: +x.toFixed(2), y: +y.toFixed(2), z: +z.toFixed(2), r: +ry.toFixed(2), o: from || null }); }
   else if (hostId) P2P.send({ t: 'plq', k, x, z, r: ry }, hostId);
 }
@@ -6412,13 +6458,18 @@ function itemsTick(dt) {
   const L = G.level, me = G.me; if (!L || !me) return;
   for (const it of [...G.items.values()]) {
     if (!it.rest) {
+      const px0 = it.x, pz0 = it.z, py0 = it.y;
       it.vy -= 16 * dt; it.x += it.vx * dt; it.z += it.vz * dt; it.y += it.vy * dt;
-      const gy = itemLevelY(it.x, it.z);
+      const wall = solidAt(it.x, it.y + 0.05, it.z);
+      if (wall && wall.y1 > py0 + 0.35) { it.x = px0; it.z = pz0; it.vx *= -0.2; it.vz *= -0.2; }   // bounce off walls
+      if (it.vy > 0 && solidAt(it.x, it.y + 0.2, it.z) && !solidAt(it.x, py0 + 0.2, it.z)) { it.y = py0; it.vy = 0; }   // ceilings
+      const gy = floorUnder(it.x, it.z, Math.max(py0, it.y));
       if (L.isFree && !L.isFree(it.x, it.z) && it.thrown) { it.vx *= -0.2; it.vz *= -0.2; }
       if (it.thrown && isAuth()) { for (const a of G.actors.values()) if (a.alive && a.id !== it.by && !(a.local && it.by === myId) && Math.hypot(a.x - it.x, a.z - it.z) < 0.55 && it.y > a.y - 0.1 && it.y < a.y + 1.9) { const by = getActor(it.by) || me; damageActor(a, by, 22, 0, it.y > a.y + 1.45, [it.vx * 0.1, 0, it.vz * 0.1], [it.x, it.y, it.z], null); if (G.role === 'host') P2P.send({ t: 'it-', i: it.id }); removeItem(it.id); break; } if (!G.items.has(it.id)) continue; }
       if (it.y <= gy) { it.y = gy; if (Math.abs(it.vy) > 2.5) { it.vy *= -0.3; it.vx *= 0.6; it.vz *= 0.6; if (it.thrown) makeNoise(it.x, it.z, 14, null); } else { it.vy = 0; it.vx = it.vz = 0; it.rest = true; it.thrown = false; } }
       it.mesh.rotation.x += dt * 6 * (it.rest ? 0 : 1);
     }
+    if (it.rest && T > (it.chk || 0)) { it.chk = T + 0.5; if (floorUnder(it.x, it.z, it.y) < it.y - 0.2) { it.rest = false; it.vy = 0; } }   // its floor was removed
     it.mesh.position.set(it.x, it.y + (it.rest ? 0.15 + Math.sin(T * 2 + it.t0) * 0.02 : 0.1), it.z);
     if (it.rest) { it.mesh.rotation.x *= 0.9; it.mesh.rotation.y += dt * 0.3; }
     if (me.alive && (it.k === 'ammo' || it.k === 'gun') && it.rest && Math.hypot(me.x - it.x, me.z - it.z) < 1.1 && Math.abs(me.y - it.y) < 1.8 && !me.held && T - it.t0 > 1) {
@@ -6483,7 +6534,7 @@ function netItems(m, from) {
     case 'itg': if (G.role === 'host') { const it = G.items.get(m.i); if (it) { removeItem(m.i); P2P.send({ t: 'it-', i: m.i }); if (!m.a) P2P.send({ t: 'itok', k: it.k, w: it.w, n: it.n }, from); } } break;
     case 'itok': if (G.me && !G.me.held) takeHeld({ k: m.k, w: m.w, n: m.n }); else if (G.me) { dropItem(m.k, { w: m.w, n: m.n }); } break;
     case 'pl': if (G.role === 'client') { structAt(m.k, m.x, m.y, m.z, m.r, m.id); if (m.o === myId && m.k === 'tent' && G.me) G.me.tent = { x: m.x, y: m.y, z: m.z }; } break;
-    case 'plq': if (G.role === 'host') { const a = getActor(from); if (a && a.alive) { const s = structAt(m.k, m.x, itemLevelY(m.x, m.z), m.z, m.r); P2P.send({ t: 'pl', k: m.k, id: s.id, x: m.x, y: s.y, z: m.z, r: m.r, o: from }); } } break;
+    case 'plq': if (G.role === 'host') { const a = getActor(from); if (a && a.alive) { const s = structAt(m.k, m.x, floorUnder(m.x, m.z, a.y + 0.3), m.z, m.r); P2P.send({ t: 'pl', k: m.k, id: s.id, x: m.x, y: s.y, z: m.z, r: m.r, o: from }); } } break;
     case 'arm': if (G.role === 'host') { const a = getActor(from); if (a) a.armor = clamp(+m.n || 0, 0, 250); } break;
     case 'its': if (G.role === 'client') { for (const i of m.l) addItem(i.i, i.k, i.x, i.y, i.z, { w: i.w, n: i.n }); for (const s of m.s) structAt(s.k, s.x, s.y, s.z, s.r, s.id); for (const f of m.f || []) G.level.felled.add(f); G.level.restoreDug(m.d || []); for (const b of m.bl || []) if (!G.builds.some((o) => o.id === b.i)) makeBuild(b.k, b.x, b.y, b.z, b.d, b.i, b.mt); } break;
   }
@@ -6782,6 +6833,7 @@ const bMats = (m) => bmatCache[m] || (bmatCache[m] = (BMAT[m] || BMAT.log).cols.
 function felTree(t, dx, dz, fromNet) {
   const L = G.level; if (!L || !t) return; if (!fromNet) achStat('trees');
   L.fellTree(t);
+  dropTorches((q) => Math.hypot(q.x - t.x, q.z - t.z) < 0.9 && q.d > 0);
   const g = new THREE.Group(), s = t.s;
   const trunk = new THREE.Mesh(new THREE.BoxGeometry(0.7 * s, 3.2 * s, 0.7 * s), imat(0x5b4129)); trunk.position.y = 1.6 * s; g.add(trunk);
   const crown = new THREE.Mesh(new THREE.BoxGeometry(2.2 * s, 3.4 * s, 2.2 * s), imat(t.pine ? 0x2f5a32 : 0x3f7a35)); crown.position.y = 4.8 * s; g.add(crown);
@@ -6809,7 +6861,7 @@ function treeHitScan(me, reach) { const L = G.level; if (!L || !L.treeNear) retu
 function addMat(me, k, n) {
   n = n || 1;
   if (!me.held) me.held = { k, n: Math.min(8, n), w: 0 }; else if (me.held.k === k && me.held.n < 8) me.held.n = Math.min(8, me.held.n + n); else { dropItem(k, { n, speed: 1.4 }); sound.play('pickup', { vol: 0.4 }); return false; }
-  showMsg(IK[k].name + ' x' + me.held.n + ' — hold right mouse to build', 1800); sound.play('pickup', { vol: 0.6 }); return true;
+  showMsg(IK[k].name + ' x' + me.held.n + (k === 'log' ? ' — hold right mouse to build (torches too)' : ' — hold right mouse to build'), 2000); sound.play('pickup', { vol: 0.6 }); return true;
 }
 const addLog = (me) => addMat(me, 'log', 1);
 function chopTree(me, t, n) {
@@ -6834,11 +6886,13 @@ function buildOfBox(bx) { for (const b of G.builds) if (b.boxes.includes(bx)) re
 function removeBuild(b, local) {
   const n = G.builds.indexOf(b); if (n < 0) return; G.builds.splice(n, 1);
   for (const x of b.boxes) G.level.removeDyn(x); scene.remove(b.mesh);
+  for (const x of b.boxes) dropTorches((t) => t.x > x.x0 - 0.15 && t.x < x.x1 + 0.15 && t.z > x.z0 - 0.15 && t.z < x.z1 + 0.15 && t.y > x.y0 - 0.1 && t.y < x.y1 + 0.1);
   fx.dust(b.x, b.y + 1, b.z, 0, 1, 0); sound.play('imp_wood', { pos: { x: b.x, z: b.z }, vol: 1 }); sound.play('imp_concrete', { pos: { x: b.x, z: b.z }, vol: 0.7 });
   if (local && G.mp) { const m = { t: 'bx', i: b.id }; if (G.role === 'host') P2P.send(m); else if (hostId) P2P.send(m, hostId); }
 }
 /** punching / swinging at something you built wears it down until it breaks apart */
 function hitBuild(me, power) {
+  const torch = aimedTorch(me); if (torch) { removeBuild(torch, true); showMsg('Torch removed', 700); return true; }
   const L = G.level, bb = basis(me.yaw, me.pitch), hit = L.raycast(me.x, eyeHeight(me), me.z, bb.f[0], bb.f[1], bb.f[2], 3.4, true);
   const b = hit && hit.box ? buildOfBox(hit.box) : null; if (!b) return false;
   b.hp = (b.hp == null ? (BMAT[b.mat] || BMAT.log).hp : b.hp) - power; sound.play('imp_wood', { pos: { x: b.x, z: b.z }, vol: 0.9 }); fx.dust(b.x, b.y + 1, b.z, 0, 1, 0);
@@ -6886,9 +6940,56 @@ function logSwing() {
 }
 /** pieces: boxes relative to a base point, facing d (0 = -z, 1 = +x, 2 = +z, 3 = -x) */
 const PIECES = [
-  { k: 'wall', name: 'Wall' }, { k: 'ramp', name: 'Ramp' }, { k: 'floor', name: 'Floor' }, { k: 'barricade', name: 'Barricade' }, { k: 'pillar', name: 'Pillar' }, { k: 'roof', name: 'Roof' }, { k: 'palisade', name: 'Palisade' }, { k: 'door', name: 'Doorway' },
+  { k: 'wall', name: 'Wall' }, { k: 'ramp', name: 'Ramp' }, { k: 'floor', name: 'Floor' }, { k: 'barricade', name: 'Barricade' }, { k: 'pillar', name: 'Pillar' }, { k: 'roof', name: 'Roof' }, { k: 'palisade', name: 'Palisade' }, { k: 'door', name: 'Doorway' }, { k: 'torch', name: 'Torch' },
 ];
+/* torch facing d: 0 standing on a floor, 1..4 fixed to a surface that faces +x, -x, +z, -z */
+const TORCH_N = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]];
+const torchTip = (b) => { const n = TORCH_N[b.d] || TORCH_N[0]; return b.d ? { x: b.x + n[0] * 0.27, y: b.y + 0.42, z: b.z + n[1] * 0.27 } : { x: b.x, y: b.y + 0.92, z: b.z }; };
+const torchGeo = { stick: new THREE.CylinderGeometry(0.035, 0.028, 0.75, 6), wrap: new THREE.CylinderGeometry(0.065, 0.05, 0.16, 8), flame: new THREE.ConeGeometry(0.085, 0.28, 7) };
+const flameMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xff8a22).multiplyScalar(4) }), coreMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffe27a).multiplyScalar(5) });
+function torchMesh(bd) {
+  const g = new THREE.Group(), pole = new THREE.Group(), n = TORCH_N[bd.d] || TORCH_N[0];
+  const add = (geo, m, y) => { const o = new THREE.Mesh(geo, m); o.position.y = y; pole.add(o); return o; };
+  add(torchGeo.stick, imat(0x5a3b20), 0.375); add(torchGeo.wrap, imat(0x241a14), 0.74);
+  const fl = add(torchGeo.flame, flameMat, 0.94), core = add(torchGeo.flame, coreMat, 0.9); core.scale.setScalar(0.55);
+  if (bd.d) { pole.position.set(n[0] * 0.03, -0.38, n[1] * 0.03); pole.rotation.set(n[1] * 0.35, 0, -n[0] * 0.35); const br = ibox(n[0] ? 0.1 : 0.14, 0.08, n[1] ? 0.1 : 0.14, 0x33363c, n[0] * 0.05, -0.14, n[1] * 0.05); g.add(br); }
+  g.add(pole); g.position.set(bd.x, bd.y, bd.z); g.userData.flames = [fl, core]; return g;
+}
+let torchLights = null, torchFx = 0;
+function torchTick(dt) {
+  const list = G.builds.filter((b) => b.k === 'torch');
+  if (!list.length && !torchLights) return;
+  if (!torchLights) {   // a fixed set of lights shared by the nearest torches keeps the frame rate steady
+    torchLights = []; for (let i = 0; i < (cfg.gfx === 'mega' || cfg.gfx === 'low' ? 3 : 6); i++) { const l = new THREE.PointLight(0xff9a3c, 0, 15, 1.5); scene.add(l); torchLights.push(l); }
+  }
+  const c = camera.position, near = list.map((b) => ({ b, d: (b.x - c.x) ** 2 + (b.y - c.y) ** 2 + (b.z - c.z) ** 2 })).sort((p, q) => p.d - q.d);
+  torchLights.forEach((l, i) => { const e = near[i]; if (!e || e.d > 3600) { l.intensity = 0; return; } const p = torchTip(e.b); l.position.set(p.x, p.y + 0.15, p.z); l.intensity = 9 + Math.sin(T * 13 + e.b.x * 7) * 1.4 + Math.sin(T * 29 + e.b.z * 5) * 0.8; });
+  torchFx -= dt; const spark = torchFx <= 0; if (spark) torchFx = 0.11;
+  for (const e of near) {
+    if (e.d > 3600) break; const fl = e.b.mesh.userData.flames; if (!fl) continue;
+    const k = 1 + Math.sin(T * 17 + e.b.x * 3) * 0.16 + Math.sin(T * 31 + e.b.z) * 0.09; fl[0].scale.set(1, k, 1); fl[1].scale.set(0.55, 0.55 * (2 - k), 0.55);
+    if (spark && e.d < 900) { const p = torchTip(e.b); fx.flame(p.x, p.y, p.z, 0.28); if (Math.random() < 0.12) fx.smokePuff(p.x, p.y + 0.3, p.z, 0.25, 0.18); }
+  }
+}
+/** take away torches whose wall, floor or tree has gone */
+function dropTorches(test) { for (const t of G.builds.filter((b) => b.k === 'torch' && test(b))) removeBuild(t, false); }
+function aimedTorch(me) {
+  const b = basis(me.yaw, me.pitch), ey = eyeHeight(me);
+  return G.builds.find((q) => { if (q.k !== 'torch') return false; const p = torchTip(q), dx = p.x - me.x, dy = p.y - 0.25 - ey, dz = p.z - me.z, t = dx * b.f[0] + dy * b.f[1] + dz * b.f[2]; return t > 0 && t < 3.2 && Math.hypot(dx - b.f[0] * t, dy - b.f[1] * t, dz - b.f[2] * t) < 0.4; }) || null;
+}
+/** where the aimed-at surface would hold a torch */
+function torchPose() {
+  const me = G.me, L = G.level, b = basis(me.yaw, me.pitch), ey = eyeHeight(me), h = L.raycast(me.x, ey, me.z, b.f[0], b.f[1], b.f[2], 6, true);
+  if (!h) return null;
+  let x = me.x + b.f[0] * h.t, y = ey + b.f[1] * h.t, z = me.z + b.f[2] * h.t, d = 0; const q = h.box;
+  if (q) {
+    const faces = [[Math.abs(y - q.y1), 0], [Math.abs(x - q.x1), 1], [Math.abs(x - q.x0), 2], [Math.abs(z - q.z1), 3], [Math.abs(z - q.z0), 4]].sort((m, n) => m[0] - n[0]);
+    d = faces[0][1]; if (d === 0) y = q.y1; else if (d === 1) x = q.x1 + 0.04; else if (d === 2) x = q.x0 - 0.04; else if (d === 3) z = q.z1 + 0.04; else z = q.z0 - 0.04;
+  }
+  const r = (v) => Math.round(v * 100) / 100; return { x: r(x), y: r(y), z: r(z), d };
+}
 function pieceBoxes(k, x, y, z, d) {
+  if (k === 'torch') return [];
   const alongX = d % 2 === 0, B = (cx, cz, w, dd, y0, y1) => ({ x0: cx - w / 2, x1: cx + w / 2, z0: cz - dd / 2, z1: cz + dd / 2, y0, y1, type: 5 });
   if (k === 'wall') return [alongX ? B(x, z, 3, 0.3, y, y + 2.6) : B(x, z, 0.3, 3, y, y + 2.6)];
   if (k === 'palisade') { const o = [], hs = [2.5, 2.2, 2.7, 2.3, 2.6]; for (let n = 0; n < 5; n++) { const off = (n - 2) * 0.6, cx = alongX ? x + off : x, cz = alongX ? z : z + off; o.push(B(cx, cz, 0.5, 0.5, y, y + hs[n]), B(cx, cz, 0.22, 0.22, y + hs[n], y + hs[n] + 0.45)); } return o; }
@@ -6904,12 +7005,13 @@ function pieceBoxes(k, x, y, z, d) {
 function buildMesh(boxes, mat) { const wm = bMats(mat || 'log'), g = new THREE.Group(); boxes.forEach((b, i) => { const m = new THREE.Mesh(new THREE.BoxGeometry(b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0), wm[i % 3]); m.position.set((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2); g.add(m); }); return g; }
 function makeBuild(k, x, y, z, d, id, mat) {
   const boxes = pieceBoxes(k, x, y, z, d); for (const b of boxes) G.level.addDyn(b);
-  mat = BMAT[mat] ? mat : 'log'; const mesh = buildMesh(boxes, mat); scene.add(mesh); const bd = { id: id || ('b' + (myId || 'h') + '_' + buildSeq++), k, x, y, z, d, boxes, mesh, mat, hp: BMAT[mat].hp }; G.builds.push(bd);
+  mat = BMAT[mat] ? mat : 'log'; const mesh = k === 'torch' ? torchMesh({ x, y, z, d }) : buildMesh(boxes, mat); scene.add(mesh); const bd = { id: id || ('b' + (myId || 'h') + '_' + buildSeq++), k, x, y, z, d, boxes, mesh, mat, hp: BMAT[mat].hp }; G.builds.push(bd);
   if (G.builds.length > 260) { const o = G.builds.shift(); for (const b of o.boxes) G.level.removeDyn(b); scene.remove(o.mesh); }
   return bd;
 }
 function ghostPose() {
   const me = G.me, L = G.level, b = basis(me.yaw, me.pitch), ey = eyeHeight(me), gh = G.ghost;
+  if (gh && gh.k === 'torch') return torchPose();
   const h = L.raycast(me.x, ey, me.z, b.f[0], b.f[1], b.f[2], 9, true); let t = h ? h.t : 6.5, px = me.x + b.f[0] * t, py = ey + b.f[1] * t, pz = me.z + b.f[2] * t;
   const x = Math.round(px), z = Math.round(pz), sy = L.surfaceY(x, z); let y = sy;
   if (h && h.box && h.box.type === 5 && Math.abs(py - h.box.y1) < 0.2) y = h.box.y1; else if (me.y > sy + 0.4 && !h) y = Math.round(me.y * 2) / 2;
@@ -6922,15 +7024,18 @@ function ghostSet(k) {
 function ghostClear() { if (G.ghost && G.ghost.mesh) scene.remove(G.ghost.mesh); G.ghost = null; }
 function ghostTick() {
   const gh = G.ghost, me = G.me; if (!gh) return; if (!me || !me.alive || !me.held || !isMat(me.held.k)) { ghostClear(); return; }
-  const P = ghostPose(), sig = P.x + '|' + P.y + '|' + P.z + '|' + P.d; if (sig === gh.sig) return; gh.sig = sig; gh.pose = P;
+  const P = ghostPose(), sig = P ? P.x + '|' + P.y + '|' + P.z + '|' + P.d : 'none'; if (sig === gh.sig) return; gh.sig = sig; gh.pose = P;
   if (gh.mesh) { scene.remove(gh.mesh); }
-  const g = new THREE.Group(); for (const b of pieceBoxes(gh.k, P.x, P.y, P.z, P.d)) { const ln = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0)), new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true })); ln.position.set((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2); ln.renderOrder = 999; g.add(ln); }
+  if (!P) { gh.mesh = null; return; }
+  const n_ = gh.k === 'torch' ? TORCH_N[P.d] : null, outline = n_ ? [{ x0: P.x + n_[0] * 0.16 - 0.14, x1: P.x + n_[0] * 0.16 + 0.14, z0: P.z + n_[1] * 0.16 - 0.14, z1: P.z + n_[1] * 0.16 + 0.14, y0: P.y - (P.d ? 0.4 : 0), y1: P.y + (P.d ? 0.65 : 1.1) }] : pieceBoxes(gh.k, P.x, P.y, P.z, P.d);
+  const g = new THREE.Group(); for (const b of outline) { const ln = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0)), new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true })); ln.position.set((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2); ln.renderOrder = 999; g.add(ln); }
   scene.add(g); gh.mesh = g;
 }
 function placeBuild() {
   const me = G.me, gh = G.ghost; if (!me || !gh || !gh.pose || !me.held || !isMat(me.held.k)) return;
   const P = gh.pose, k = gh.k;
-  if (Math.hypot(P.x - me.x, P.z - me.z) < 0.9 && Math.abs(P.y - me.y) < 1.5 && k !== 'barricade' && k !== 'floor' && k !== 'roof') { showMsg('Too close \u2014 move the outline away', 900); return; }
+  if (k === 'torch' && me.held.k !== 'log') { showMsg('Torches are made from wood. Chop a tree for logs', 1600); return; }
+  if (Math.hypot(P.x - me.x, P.z - me.z) < 0.9 && Math.abs(P.y - me.y) < 1.5 && k !== 'barricade' && k !== 'floor' && k !== 'roof' && k !== 'torch') { showMsg('Too close \u2014 move the outline away', 900); return; }
   const bd = makeBuild(k, P.x, P.y, P.z, P.d, null, me.held.k); achStat('built'); if (k === 'palisade') achStat('pal');
   if (G.mp) { const msg = { t: 'bd', i: bd.id, k, x: P.x, y: P.y, z: P.z, d: P.d, mt: bd.mat }; if (G.role === 'host') P2P.send(msg); else if (hostId) P2P.send(msg, hostId); }
   me.held.n--; if (me.held.n <= 0) { me.held = null; ghostClear(); } else gh.sig = ''; sound.play('pickup', { vol: 0.8 });
@@ -7394,6 +7499,8 @@ function songTick() {
   else if (song.paused && !songWaiting) { songWaiting = true; Promise.resolve(song.play()).catch(() => { /* needs a click first; retried */ }).then(() => { songWaiting = false; }); }
 }
 for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, () => { sound.init(); songTick(); }, true);
+sound.onRebuild = () => { music.ctx = null; music.out = null; };
+setInterval(() => { try { sound.health(); } catch (e) { /* audio unavailable */ } }, 1000);
 document.addEventListener('visibilitychange', songTick);
 setInterval(() => {
   try { songTick(); if (sound.ctx) { music.start(sound); if (songOk) { if (music.out) music.out.gain.setTargetAtTime(0, sound.ctx.currentTime, 0.05); } else music.tick(); } } catch (e) { /* audio unavailable */ }
@@ -7423,7 +7530,8 @@ let introSeen = false;
 const CAST_NAMES = ['Ava', 'Nina', 'Rosa', 'Priya', 'Tess', 'Ivy', 'Dana', 'Lena', 'Sam', 'Diego', 'Owen', 'Kenji', 'Malik', 'Victor', 'Noah', 'Eli'];
 /** sk below 100 is one of the pickable skins; 100 and up is a random person grown from that number */
 function skinOf(sk) {
-  if (sk < 100) return SKINS[sk % SKINS.length];
+  if (sk >= CUSTOM) return customLook(sk);
+  if (!(sk >= 100)) return SKINS[Math.max(0, sk | 0) % SKINS.length];
   let q = (sk * 2654435761) >>> 0; const pick = (a) => { q = (Math.imul(q, 1664525) + 1013904223) >>> 0; return a[(q >>> 16) % a.length]; };
   const n = (sk - 100) % CAST_NAMES.length;
   return { n: CAST_NAMES[n], girl: n < 8, shirt: pick([0x2f6f4f, 0x8a2f2f, 0xd0a030, 0xb04a8a, 0x2a8fa0, 0x7a4a2a, 0x4a4f9a, 0xc0602a, 0x6a7a3a, 0x8d8f96]), pants: pick([0x30343f, 0x1f2430, 0x3a4a63, 0x4a3f2f, 0x2d2f55]), skin: pick([0xe8c39e, 0xd2a679, 0x9a6a46, 0x8a5a3c, 0xf0d0b0]), hair: pick([0x3b2a1a, 0x14100c, 0xb98a3c, 0x7a3b1c, 0x77706a, 0xa8481e]) };
@@ -7774,6 +7882,7 @@ function clickToPlay() {
 
 /* ---- the crash site: wreck, health kits and everybody's weapons ---- */
 function clearWreck() {
+  if (torchLights) for (const l of torchLights) l.intensity = 0;
   const w = G.wreck; if (!w) return; scene.remove(w.group); if (w.level) w.level.extra = null; G.wreck = null;
 }
 function buildWreck(d) {
@@ -7842,8 +7951,8 @@ function crashSite() {
   const sp = findCrashSpot(L, me.x, me.z); for (let i = 0; i < 6; i++) L.update([sp], 1);
   const ids = castParty();
   const others = [...G.actors.values()].filter((a) => !a.local && !a.zmb && (a.ally === 'party' || !a.bot)).sort((a, b) => Number(a.bot) - Number(b.bot)).slice(0, 5);
-  const guns = [16, 6, 4, 14, 17];
-  const racks = [{ lx: 0, w: 5, owner: myId }].concat(others.map((a, i) => ({ lx: [-1.4, 1.4, -2.6, 2.6, -3.6][i], w: guns[i], owner: a.id })));
+  const guns = [4, 5, 6, 12, 14, 15, 16, 17].sort(() => Math.random() - 0.5);   // a different weapon every new game
+  const racks = [{ lx: 0, w: guns.pop(), owner: myId }].concat(others.map((a, i) => ({ lx: [-1.4, 1.4, -2.6, 2.6, -3.6][i], w: guns[i], owner: a.id })));
   buildWreck({ x: sp.x, z: sp.z, yaw: 0, cast: ids, racks });
   const place = (a, x, z, yaw) => { a.x = a.tx = x; a.z = a.tz = z; a.y = a.ty = L.surfaceY(x, z) + 0.05; a.yaw = a.tyaw = yaw; a.px_ = x; a.pz_ = z; a.v.x = a.v.y = a.v.z = 0; };
   place(me, sp.x, sp.z + 0.6, 0);
@@ -7855,7 +7964,7 @@ function crashSite() {
   emptyHands();
   for (const [lx, lz] of [[-3.2, -1.2], [-4.4, -2.2], [3.3, -1.2], [4.5, -2.2]]) spawnItem('med', sp.x + lx, sp.z + lz, { y: L.surfaceY(sp.x + lx, sp.z + lz) });
   camera.position.set(me.x, me.y + EYE, me.z); camera.rotation.set(0, me.yaw, 0);
-  G.later.push({ t: T + 1, fn: () => showMsg('Grab your rifle from the tarp. Health kits are beside it.', 5000) });
+  G.later.push({ t: T + 1, fn: () => showMsg('Grab your weapon from the tarp. Health kits are beside it.', 5000) });
 }
 /** a party member walks to their weapon, picks it up, then behaves normally */
 function fetchStep(a, dt) {
@@ -7890,13 +7999,26 @@ $('btnPlay').addEventListener('click', () => playGame(false));
 $('btnSolo').addEventListener('click', () => playGame(true));
 function renderWorlds() {
   const ix = svIdx(), box = $('worldList'); const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
-  box.innerHTML = ix.length ? ix.map((w) => `<div class="wrow"><div><b>${w.name.replace(/[<>&]/g, '')}</b><small>${w.mp ? 'multiplayer \u00b7 gear restores when you rejoin' : 'singleplayer'} \u00b7 saved ${ago(w.t)}</small></div>${w.mp ? '' : `<button data-wplay="${w.id}">Play</button>`}<button data-wdel="${w.id}" class="x">\u2715</button></div>`).join('') : '<div class="hint">No saved worlds yet. Start a world and it saves itself every few seconds, and when you quit.</div>';
+  box.innerHTML = ix.length ? ix.map((w) => `<div class="wrow"><div><b>${esc(w.name)}</b><small>${w.mp ? 'multiplayer \u00b7 gear restores when you rejoin' : 'singleplayer'} \u00b7 saved ${ago(w.t)}</small></div>${w.mp ? '' : `<button data-wplay="${w.id}">Play</button>`}<button data-wren="${w.id}">Rename</button><button data-wdel="${w.id}" class="x">\u2715</button></div>`).join('') : '<div class="hint">No saved worlds yet. Start a world and it saves itself every few seconds, and when you quit.</div>';
+}
+function svRename(id, name) {
+  name = String(name || '').replace(/[<>&"]/g, '').trim().slice(0, 28); if (!name) return;
+  const d = svGet(id); if (d) { d.name = name; try { store.setItem('apx_w_' + id, JSON.stringify(d)); } catch (e) { return; } }
+  try { store.setItem('apx_widx', JSON.stringify(svIdx().map((w) => (w.id === id ? { ...w, name } : w)))); } catch (e) { /* ignore */ }
+  if (G.save && G.save.id === id) G.save.name = name;
+}
+function editWorldName(btn) {
+  const id = btn.dataset.wren, label = btn.closest('.wrow').querySelector('b'), w = svIdx().find((x) => x.id === id); if (!w || !label) return;
+  const i = document.createElement('input'); i.value = w.name; i.maxLength = 28; i.style.cssText = 'width:100%;box-sizing:border-box;background:#0b0e13;color:#fff;border:1px solid #4ff2ff;border-radius:4px;padding:4px 6px;font:inherit';
+  label.replaceWith(i); btn.textContent = 'Save'; btn.dataset.saving = '1'; i.focus(); i.select();
+  i.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { svRename(id, i.value); renderWorlds(); } else if (e.key === 'Escape') renderWorlds(); });
 }
 $('btnTitleWorlds').addEventListener('click', () => { renderWorlds(); $('worldsOv').style.display = 'flex'; });
 $('worldsOv').addEventListener('click', (e) => {
   if (e.target.id === 'worldsOv' || e.target.id === 'worldsClose') { $('worldsOv').style.display = 'none'; return; }
-  const p = e.target.closest('[data-wplay]'), d = e.target.closest('[data-wdel]');
-  if (p) { $('worldsOv').style.display = 'none'; introSeen = true; startSP({ gm: 'world', saveId: p.dataset.wplay }); }
+  const p = e.target.closest('[data-wplay]'), d = e.target.closest('[data-wdel]'), r = e.target.closest('[data-wren]');
+  if (r) { if (r.dataset.saving) { svRename(r.dataset.wren, r.closest('.wrow').querySelector('input').value); renderWorlds(); } else editWorldName(r); }
+  else if (p) { $('worldsOv').style.display = 'none'; introSeen = true; startSP({ gm: 'world', saveId: p.dataset.wplay }); }
   else if (d) { svDel(d.dataset.wdel); renderWorlds(); }
 });
 $('btnTitleMP').addEventListener('click', () => { G.tdmPanel = false; showPanel('lobby'); });
@@ -8092,27 +8214,43 @@ function drawMap(dt) {
     c.fillStyle = foe(me, a) ? '#ff4a4a' : '#4aff7a'; c.beginPath(); c.arc(x, z, 6, 0, 6.283); c.fill(); c.strokeStyle = '#000'; c.lineWidth = 2; c.stroke();
     c.font = 'bold 12px sans-serif'; c.textAlign = 'center'; c.fillStyle = '#fff'; c.strokeText(a.name, x, z - 10); c.fillText(a.name, x, z - 10);
   }
-  c.save(); c.translate(W / 2, W / 2); c.rotate(-me.yaw + Math.PI); c.fillStyle = '#ffd84a'; c.strokeStyle = '#000'; c.lineWidth = 2; c.beginPath(); c.moveTo(0, -11); c.lineTo(8, 9); c.lineTo(0, 4); c.lineTo(-8, 9); c.closePath(); c.fill(); c.stroke(); c.restore();
+  c.save(); c.translate(W / 2, W / 2); c.rotate(-me.yaw); c.fillStyle = '#ffd84a'; c.strokeStyle = '#000'; c.lineWidth = 2; c.beginPath(); c.moveTo(0, -11); c.lineTo(8, 9); c.lineTo(0, 4); c.lineTo(-8, 9); c.closePath(); c.fill(); c.stroke(); c.restore();
   c.fillStyle = '#fff'; c.font = 'bold 12px sans-serif'; c.textAlign = 'left'; c.fillText('N', 10, 18); c.fillText(Math.round(mapZoom) + ' m radius', 10, W - 10);
 }
 window.addEventListener('wheel', (e) => { if (!mapOn) return; e.preventDefault(); e.stopPropagation(); mapZoom = clamp(mapZoom * (e.deltaY > 0 ? 1.25 : 0.8), 150, 2400); mapT = 0; }, { capture: true, passive: false });
 
 /* skins */
+function paintSkin(cv, s) {
+  const x = cv.getContext('2d'), h = (n) => '#' + n.toString(16).padStart(6, '0');
+  x.clearRect(0, 0, 16, 26); x.fillStyle = h(s.pants); x.fillRect(4, 15, 3, 11); x.fillRect(9, 15, 3, 11); x.fillStyle = h(s.shirt); x.fillRect(3, 7, 10, 9); x.fillRect(0, 8, 3, 7); x.fillRect(13, 8, 3, 7);
+  x.fillStyle = h(s.skin); x.fillRect(0, 14, 3, 2); x.fillRect(13, 14, 3, 2); x.fillRect(4, 0, 8, 7); x.fillStyle = h(s.hair); x.fillRect(4, 0, 8, 2); if (s.girl) { x.fillRect(3, 1, 2, 9); x.fillRect(11, 1, 2, 9); }
+  x.fillStyle = '#111'; x.fillRect(6, 3, 1, 1); x.fillRect(9, 3, 1, 1);
+}
+function wearSkin(sk) {
+  mySkin = sk; if (sk >= CUSTOM) myCustom = sk;
+  try { store.setItem('ts_skin', String(sk)); store.setItem('ts_custom', String(myCustom)); } catch (e) { /* ignore */ }
+  buildSkinPicker(); uiSound('ui_click'); if (G.me) G.me.sk = sk;
+}
 function buildSkinPicker() {
   const list = $('skinList'); if (!list) return; list.innerHTML = '';
-  SKINS.forEach((s, i) => {
-    const d = document.createElement('div'); d.className = 'skinCard' + (i === mySkin ? ' on' : ''); const cv = document.createElement('canvas'); cv.width = 16; cv.height = 26;
-    for (const c2 of i === mySkin && $('skinBig') ? [cv, $('skinBig')] : [cv]) paintSkin(c2, s);
-    {
-    }
-    function paintSkin(cv, s) { const x = cv.getContext('2d'), h = (n) => '#' + n.toString(16).padStart(6, '0');
-    x.clearRect(0, 0, 16, 26); x.fillStyle = h(s.pants); x.fillRect(4, 15, 3, 11); x.fillRect(9, 15, 3, 11); x.fillStyle = h(s.shirt); x.fillRect(3, 7, 10, 9); x.fillRect(0, 8, 3, 7); x.fillRect(13, 8, 3, 7);
-    x.fillStyle = h(s.skin); x.fillRect(0, 14, 3, 2); x.fillRect(13, 14, 3, 2); x.fillRect(4, 0, 8, 7); x.fillStyle = h(s.hair); x.fillRect(4, 0, 8, 2); if (s.girl) { x.fillRect(3, 1, 2, 9); x.fillRect(11, 1, 2, 9); }
-    x.fillStyle = '#111'; x.fillRect(6, 3, 1, 1); x.fillRect(9, 3, 1, 1); }
-    d.appendChild(cv); const t = document.createElement('div'); t.innerHTML = esc(s.n) + '<small>' + (s.girl ? 'GIRL' : 'BOY') + '</small>'; d.appendChild(t);
-    d.addEventListener('click', () => { mySkin = i; try { store.setItem('ts_skin', String(i)); } catch (e) { /* ignore */ } buildSkinPicker(); uiSound('ui_click'); if (G.me) G.me.sk = i; });
-    list.appendChild(d);
-  });
+  const custom = mySkin >= CUSTOM;
+  if ($('skinBig')) paintSkin($('skinBig'), skinOf(mySkin));
+  const card = (sk, s, name, sub, on) => {
+    const d = document.createElement('button'); d.type = 'button'; d.className = 'skinCard' + (on ? ' on' : ''); const cv = document.createElement('canvas'); cv.width = 16; cv.height = 26; paintSkin(cv, s);
+    d.appendChild(cv); const t = document.createElement('div'); t.innerHTML = esc(name) + '<small>' + sub + '</small>'; d.appendChild(t);
+    d.addEventListener('click', () => wearSkin(sk)); list.appendChild(d);
+  };
+  SKINS.forEach((s, i) => card(i, s, s.n, s.girl ? 'GIRL' : 'BOY', i === mySkin));
+  card(myCustom, customLook(myCustom), 'Make my own', 'CUSTOM', custom);
+  if (!custom) return;
+  const box = document.createElement('div'); box.className = 'skinMake'; list.appendChild(box);
+  const row = (label) => { const r = document.createElement('div'); r.className = 'mkRow'; r.innerHTML = '<small>' + label + '</small>'; box.appendChild(r); return r; };
+  const g = row('Gender');
+  for (const [name, bit] of [['Boy', 0], ['Girl', 1]]) { const b = document.createElement('button'); b.type = 'button'; b.className = 'mkGen' + ((mySkin & 1) === bit ? ' on' : ''); b.textContent = name; b.onclick = () => wearSkin((mySkin & ~1) | bit); g.appendChild(b); }
+  for (const [, label, bit, cols] of LOOK_PARTS) {
+    const r = row(label), mask = (cols.length - 1) << bit;
+    cols.forEach((c, i) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'mkSw' + (((mySkin & mask) >> bit) === i ? ' on' : ''); b.style.background = '#' + c.toString(16).padStart(6, '0'); b.setAttribute('aria-label', label + ' colour ' + (i + 1)); b.onclick = () => wearSkin((mySkin & ~mask) | (i << bit)); r.appendChild(b); });
+  }
 }
 buildSkinPicker();
 
@@ -8353,7 +8491,7 @@ function update(dt) {
   impBudget = 0; regenTick(dt);
   for (const a of G.actors.values()) { if (a.remote) updateRemote(a, dt); else if (a.bot) updateBot(a, dt); }
   for (let i = G.later.length - 1; i >= 0; i--) if (T >= G.later[i].t) { const f = G.later.splice(i, 1)[0]; try { f.fn(); } catch (e) { /* level changed */ } }
-  svTick(dt); wreckTick(dt); zombieVoices(dt); ufoTick(dt); updateNades(dt); updateRockets(dt); updateCrates(dt); itemsTick(dt); lootRoll(dt); updateHand(dt); carsTick(dt); fallersTick(dt); ghostTick();
+  svTick(dt); wreckTick(dt); torchTick(dt); zombieVoices(dt); ufoTick(dt); updateNades(dt); updateRockets(dt); updateCrates(dt); itemsTick(dt); lootRoll(dt); updateHand(dt); carsTick(dt); fallersTick(dt); ghostTick();
   if (G.bm && (!me.held || !isMat(me.held.k) || !me.alive)) bmClose(false);
   if (G.hand.f && !me.alive) G.hand.f = false;
   const ip = $('invPanel'); if (ip && ip.style.display === 'block' && ((G.itT = (G.itT || 0) + dt) > 0.4)) { G.itT = 0; renderInvPanel(); }
