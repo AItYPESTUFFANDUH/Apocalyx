@@ -4129,10 +4129,10 @@ const __m_net = (() => {
  * the library cannot be reached (offline) and the UI just reports "multiplayer unavailable".
  */
 const APP_ID = 'tactical-strike-cg-v1';
-const URLS = [
+const URLS = [   // one version and one service only: players on different ones can never see each other
   'https://esm.sh/trystero@0.21.6/torrent',
-  'https://esm.sh/trystero/torrent',
-  'https://esm.sh/trystero@0.21.6/mqtt',
+  'https://esm.sh/trystero@0.21.6/torrent?target=es2022',
+  'https://cdn.jsdelivr.net/npm/trystero@0.21.6/torrent/+esm',
 ];
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const makeCode = () => { let s = ''; for (let i = 0; i < 5; i++) s += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)]; return s; };
@@ -4178,15 +4178,20 @@ const P2P = {
   /** handlers: {onMsg(data, peerId), onJoin(peerId), onLeave(peerId)} */
   joinGame(code, handlers) {
     this.leaveGame(); this.code = code; this.handlers = handlers; this.peers.clear();
-    this.game = this.joinRoom({ appId: APP_ID }, 'ts-' + code);
-    const [send, get] = this.game.makeAction('m'); this._send = send;
-    get((d, id) => { try { handlers.onMsg(d, id); } catch (e) { console.error(e); } });
-    this.game.onPeerJoin((id) => { this.peers.add(id); handlers.onJoin(id); });
-    this.game.onPeerLeave((id) => { this.peers.delete(id); handlers.onLeave(id); });
+    const open = () => {
+      if (this.code !== code || this.handlers !== handlers || this.game) return;
+      const room = this.game = this.joinRoom({ appId: APP_ID }, 'ts-' + code);
+      const [send, get] = room.makeAction('m'); this._send = send;
+      get((d, id) => { if (this.game !== room) return; try { handlers.onMsg(d, id); } catch (e) { console.error(e); } });
+      room.onPeerJoin((id) => { if (this.game !== room) return; this.peers.add(id); handlers.onJoin(id); });
+      room.onPeerLeave((id) => { if (this.game !== room) return; this.peers.delete(id); handlers.onLeave(id); });
+    };
+    const wait = ((this.left && this.left.get(code)) || 0) + 700 - Date.now();
+    if (wait > 0) setTimeout(open, wait); else open();
   },
   /** send JSON message to one peer id, an array of ids, or everyone (to omitted) */
   send(msg, to) { try { if (this._send) this._send(msg, to == null ? undefined : to); } catch (e) { /* peer gone */ } },
-  leaveGame() { try { if (this.game) this.game.leave(); } catch (e) { /* ignore */ } this.game = null; this._send = null; this.peers.clear(); this.code = ''; },
+  leaveGame() { if (this.game && this.code) (this.left || (this.left = new Map())).set(this.code, Date.now()); try { if (this.game) this.game.leave(); } catch (e) { /* ignore */ } this.game = null; this._send = null; this.peers.clear(); this.code = ''; },
 };
 
 return { APP_ID, makeCode, electHost, P2P };
@@ -5924,7 +5929,7 @@ const getActor = (id) => G.actors.get(id);
 const humans = () => [...G.actors.values()].filter((a) => !a.bot);
 const specOf = () => { const b = MP.spec && MP.spec.custom ? { custom: MP.spec.custom } : { idx: (MP.spec && MP.spec.idx) | 0 }; if (MP.spec && MP.spec.gm && MODES[MP.spec.gm]) b.gm = MP.spec.gm; if (MP.spec && MP.spec.seed) b.seed = MP.spec.seed | 0; if (MP.spec && MP.spec.pvp) b.pvp = 1; for (const k of ['solo', 'hc', 'tut']) if (MP.spec && MP.spec[k]) b[k] = 1; return b; };
 
-const joinMsg = () => ({ t: 'join', name: myName(), sk: mySkin, ho: MP.handoff || undefined });
+const joinMsg = () => ({ t: 'join', name: myName(), sk: mySkin, ho: MP.handoff || undefined, fr: MP.fresh > performance.now() ? 1 : undefined, re: MP.keep && G.me && G.me.alive ? 1 : undefined });
 function inviteURL(code) {
   const cg = CG.inviteLink({ roomId: code }); if (cg) return cg;
   try { return location.href.split('#')[0].split('?')[0] + '?room=' + code; } catch (e) { return '?room=' + code; }
@@ -6016,7 +6021,8 @@ async function joinRoom(code, onFail) {
   clearInterval(MP.joinTimer);
   MP.joinTimer = setInterval(() => {
     if (MP.welcomed) { clearInterval(MP.joinTimer); return; }
-    if (performance.now() - MP.joining.t0 > 9000) {
+    if (performance.now() - MP.joining.t0 > 8000) setMpStatus('Still connecting to room ' + code + ' ... this can take half a minute');
+    if (performance.now() - MP.joining.t0 > 35000) {
       clearInterval(MP.joinTimer); leaveRoom(); setMpStatus('Room ' + code + ' not found or host unreachable', true); if (onFail) onFail(); return;
     }
     P2P.send(joinMsg()); // broadcast: whoever hosts will answer
@@ -6027,7 +6033,7 @@ async function joinRoom(code, onFail) {
 /** Open World: one endless PvP world that every player helps run. The world is split into regions; the first player to enter a region
  *  hosts it (zombies, loot, combat) for everyone nearby, and hosting passes to another nearby player if they leave. A region fills up
  *  at maxPl() players and further arrivals roll into another shard of the same region, so there is no player cap overall. */
-const OPEN_SEED = 4242017, REGION = 1000, REGION_HYST = 70, PROBE_MS = 5500;
+const OPEN_SEED = 4242017, REGION = 1000, REGION_HYST = 70, PROBE_MS = 12000;
 const regionOf = (x, z) => [Math.floor(x / REGION), Math.floor(z / REGION)];
 const regionCode = (rx, rz, shard) => 'OW' + OPEN_SEED.toString(36) + '_' + (rx + 500) + '_' + (rz + 500) + (shard ? '_' + shard : '');
 async function playOpen() {
@@ -6035,10 +6041,10 @@ async function playOpen() {
   setMpStatus('Entering the Open World ...');
   endMatch(); sound.init(); MP.open = true; MP.spec = { gm: 'world', seed: OPEN_SEED, pvp: 1 }; G.tod = 0.12;
   G.role = 'client'; G.mp = true; myId = P2P.selfId; hostId = null; G.skill = +$('selDiff').value || 0.6;
-  loadLevel(specOf());
+  MP.region = { rx: 0, rz: 0, shard: 0 }; loadLevel(specOf());
   const me = makeActor({ id: myId, name: myName(), team: 0, local: true }); G.me = me; resetLoadout(me); respawn(me);
   enterPlay(); showMsg('Looking for survivors nearby ...', 2500);
-  enterRegion(regionOf(me.x, me.z), 0);
+  MP.fresh = performance.now() + 90000; enterRegion(regionOf(me.x, me.z), 0);
 }
 /** Join (or, if nobody answers, start hosting) the room of one region. Keeps the local level and player. */
 function enterRegion(rg, shard) {
@@ -6105,10 +6111,27 @@ function promoteToHost(quiet) {
   balanceBots(); if (!MP.open) { MP.pub = true; MP.roomName = (myName() + "'s room").slice(0, 24); syncRoomMeta(); CG.showInvite({ roomId: MP.code }); showInvite(MP.code); }
   if (MP.lobby) showLobby();
 }
-function yieldTo(id) { // another peer is also hosting and has the lower id
-  G.role = 'client'; hostId = id; MP.welcomed = false; P2P.advertise(null);
+function yieldTo(id) { // another peer is also hosting and keeps the room: join them, keeping our player and what we built
+  if (G.drive) exitCar(true);
+  G.role = 'client'; hostId = id; MP.welcomed = false; P2P.advertise(null); MP.keep = !!(G.me && G.level && G.gm === 'world');
   for (const a of [...G.actors.values()]) if (a.bot || (!a.local)) removeActor(a);
-  MP.joining = { code: MP.code, t0: performance.now() }; if (MP.open && G.me) MP.handoff = [G.me.x, G.me.y, G.me.z]; P2P.send(joinMsg(), id);
+  clearItems();
+  MP.joining = { code: MP.code, t0: performance.now() }; if (G.me) MP.handoff = [+G.me.x.toFixed(1), +G.me.y.toFixed(1), +G.me.z.toFixed(1)];
+  clearInterval(MP.joinTimer); P2P.send(joinMsg(), id);
+  MP.joinTimer = setInterval(() => {     // keep asking: one lost message must not leave us stuck
+    if (MP.welcomed || G.role !== 'client' || !MP.joining) { clearInterval(MP.joinTimer); return; }
+    if (performance.now() - MP.joining.t0 > 12000) { clearInterval(MP.joinTimer); MP.joining = null; MP.welcomed = true; promoteToHost(true); return; }
+    P2P.send(joinMsg(), id);
+  }, 900);
+}
+/** a client whose host has gone silent (without ever saying goodbye) moves on */
+function hostWatch(now) {
+  if (now - (MP.lastWatch || now) > 2000) MP.hostT = now;   // it was us that stalled
+  MP.lastWatch = now;
+  if (!MP.welcomed || MP.joining || MP.lobby || !MP.hostT || now - MP.hostT < 12000) return;
+  const old = hostId, others = [...P2P.peers].filter((id) => id !== old), a = getActor(old); if (a && !a.bot) removeActor(a);
+  releaseOwned(); MP.hostT = now; const nh = electHost([P2P.selfId, ...others]);
+  if (nh === P2P.selfId) promoteToHost(); else { hostId = nh; showMsg('Lost the host - reconnecting', 2200); P2P.send({ t: 'sync', n: myName(), sk: mySkin, bl: [] }, nh); }
 }
 function onPeerLeave(id) {
   if (G.role === 'host') { for (const z of G.actors.values()) if (z.owner === id) releaseZ(z); const a = getActor(id); if (a) { feed(`<span style="color:#9fb0c4">${esc(a.name)} left</span>`); removeActor(a); } balanceBots(); balanceParty(true); syncRoomMeta(); lobbySync(); }
@@ -6122,12 +6145,12 @@ function sendSnap() {
     p.push({ id: a.id, sk: a.local ? mySkin : a.sk | 0, n: a.name, tm: a.team, b: a.bot ? 1 : 0, zb: a.zmb ? 1 : 0, zk: a.zk, mh: a.zk === 'M' ? a.maxHp : 0, cj: a.job, sv: a.sev | 0, lp: +limpOf(a).toFixed(2), dm: a.ai && a.ai.dormant ? 1 : 0, x: +a.x.toFixed(2), y: +a.y.toFixed(2), z: +a.z.toFixed(2), yw: +a.yaw.toFixed(2), pt: +a.pitch.toFixed(2),
       w: a.local ? a.cur : a.wid, c: a.crouching ? 1 : 0, mv: +(a.spd || 0).toFixed(1), hp: Math.round(a.hp), am: Math.round(a.armor || 0), em: a.buried ? +(a.emerge || 0).toFixed(2) : 1, al: a.alive ? 1 : 0, ks: a.kills, ds: a.deaths, ar: (a.local ? a.air : (a.bot && !a.remote ? !a.onGround : a.air)) ? 1 : 0, rl: +(a.rl == null ? -1 : a.rl).toFixed(2) });
   }
-  P2P.send({ t: 'snap', p, map: G.mapName, cr: carSnap() });
+  P2P.send({ t: 'snap', p, hn: humans().length, map: G.mapName, cr: carSnap() });
 }
 /** Client -> host, 30 Hz. */
 function sendState() {
   const me = G.me; if (!me || !hostId) return;
-  P2P.send({ t: 'st', p: [+me.x.toFixed(2), +me.y.toFixed(2), +me.z.toFixed(2)], yw: +me.yaw.toFixed(3), pt: +me.pitch.toFixed(3), w: me.cur, c: me.crouching ? 1 : 0, mv: +me.spd.toFixed(1), ar: me.air ? 1 : 0, rl: +me.rl.toFixed(2), cd: G.drive ? G.drive.id : 0, cy: G.drive ? +G.drive.yaw.toFixed(3) : 0, n: me.name, tm: me.team, mh: me.maxHp, rg: me.rg }, hostId);
+  P2P.send({ t: 'st', p: [+me.x.toFixed(2), +me.y.toFixed(2), +me.z.toFixed(2)], yw: +me.yaw.toFixed(3), pt: +me.pitch.toFixed(3), w: me.cur, c: me.crouching ? 1 : 0, mv: +me.spd.toFixed(1), ar: me.air ? 1 : 0, rl: +me.rl.toFixed(2), cd: G.drive ? G.drive.id : 0, cy: G.drive ? +G.drive.yaw.toFixed(3) : 0, ia: Math.round((performance.now() - (G.inputAt || 0)) / 1000), dd: me.alive ? 0 : 1, n: me.name, tm: me.team, mh: me.maxHp, rg: me.rg }, hostId);
 }
 function applySnap(m) {
   const me = G.me, seen = new Set(); if (m.cr) applyCarSnap(m.cr);
@@ -6161,7 +6184,8 @@ function onNet(m, from) {
         if (humans().length >= maxPl()) { P2P.send({ t: 'full' }, from); break; }
         const c0 = humans().filter((h) => h.team === 0).length, c1 = humans().filter((h) => h.team === 1).length;
         a = makeActor({ id: from, sk: m.sk | 0, name: String(m.name || 'Player').slice(0, 16), team: ffaLike() || coop() ? 0 : c1 < c0 ? 1 : 0, remote: true, peer: true });
-        const hh = G.me, sp = G.gm === 'world' && hh && !G.pvp ? (G.level.freeSpotNear(hh.x, hh.z, 3, 8, 3, false) || { x: hh.x + 3, y: hh.y, z: hh.z }) : G.pvp ? pickSpawnFor(a) : G.level.pickSpawn(a.team); if (MP.open && Array.isArray(m.ho) && m.ho.length === 3 && m.ho.every(Number.isFinite)) { sp.x = m.ho[0]; sp.y = m.ho[1]; sp.z = m.ho[2]; a.keepPos = 1; } placeAt(a, sp); a.px_ = a.x; a.pz_ = a.z; a.spawnPt = a.keepPos ? null : { x: sp.x, y: sp.y, z: sp.z };
+        const hh = G.me, sp = G.gm === 'world' && hh && !G.pvp ? (G.level.freeSpotNear(hh.x, hh.z, 3, 8, 3, false) || { x: hh.x + 3, y: hh.y, z: hh.z }) : G.pvp ? pickSpawnFor(a) : G.level.pickSpawn(a.team); if (MP.open && m.fr && hh) { const q = G.level.freeSpotNear(hh.x, hh.z, 4, 12, 20, false); if (q) { sp.x = q.x; sp.y = q.y; sp.z = q.z; a.nearHost = 1; } } else if (Array.isArray(m.ho) && m.ho.length === 3 && m.ho.every(Number.isFinite)) { sp.x = m.ho[0]; sp.y = m.ho[1]; sp.z = m.ho[2]; a.keepPos = 1; } placeAt(a, sp); a.px_ = a.x; a.pz_ = a.z; a.spawnPt = a.keepPos ? null : { x: sp.x, y: sp.y, z: sp.z }; if (MP.open && !a.nearHost) a.spawnPt = null;
+        if (m.re && Array.isArray(m.ho) && m.ho.length === 3 && m.ho.every(Number.isFinite)) { a.x = a.tx = m.ho[0]; a.y = a.ty = m.ho[1]; a.z = a.tz = m.ho[2]; a.alive = true; a.hp = a.maxHp || 100; if (a.rig) a.rig.visible = true; }
         balanceBots(); balanceParty(false); syncRoomMeta(); feed(`<span style="color:#9fb0c4">${esc(a.name)} joined</span>`);
       }
       setTimeout(() => { try { sendItemsTo(from); } catch (e) { /* ignore */ } }, 600);
@@ -6172,7 +6196,13 @@ function onNet(m, from) {
       if (G.role !== 'client' || MP.welcomed || m.id !== myId) break;
       MP.welcomed = true; MP.hostT = performance.now(); MP.joining = null; hostId = from; MP.code = m.room || MP.code; clearInterval(MP.joinTimer);
       if (Number.isFinite(m.tod) && !MP.open) G.tod = m.tod; G.skill = m.skill || 0.6; MP.probe = false; MP.handoff = null;
-      if (MP.open && G.me && G.level) { setMpStatus('Region connected'); showMsg('Survivors nearby - joined their region', 2200); break; }   // same seeded world: keep the level and the player
+      if (MP.open && G.me && G.level) { if (MP.fresh > performance.now() && m.sp) { placeAt(G.me, m.sp); G.me.spawnAt = null; } MP.fresh = 0; setMpStatus('Region connected'); showMsg('Survivors nearby - joined their region', 2200); break; }   // same seeded world: keep the level and the player
+      if (m.map && !MP.open) MP.spec = { ...m.map };
+      if (MP.keep && m.map && G.level && G.me && m.map.gm !== 'tdm' && (m.map.seed | 0) === G.level.seed) {
+        MP.keep = false; setMpStatus('Connected'); showMsg('Reconnected with the others', 2200);
+        P2P.send({ t: 'sync', n: myName(), sk: mySkin, bl: G.builds.filter((b) => String(b.id).startsWith('b' + myId + '_')).map((b) => ({ i: b.id, k: b.k, x: b.x, y: b.y, z: b.z, d: b.d, mt: b.mat })) }, from); break;
+      }
+      MP.keep = false;
       if (m.map && m.map.hc && hcDied(m.map.seed)) { quitToMenu(); hcNote('You already died in this hardcore world. There is no coming back.'); break; }
       loadLevel(m.map || { idx: 0 });
       const a = makeActor({ id: myId, name: m.name, team: m.team, local: true }); G.me = a; resetLoadout(a); respawn(a); if (m.sp) { placeAt(a, m.sp); a.spawnAt = null; }
@@ -6195,12 +6225,12 @@ function onNet(m, from) {
       let a = getActor(from);
       if (!a) { // unknown human (e.g. after a host migration): adopt them
         if (humans().length >= maxPl()) break;
-        a = makeActor({ id: from, name: String(m.n || 'Player').slice(0, 16), team: ffaLike() || coop() ? 0 : m.tm === 1 ? 1 : 0, remote: true, peer: true }); a.x = a.tx = m.p[0]; a.y = a.ty = m.p[1]; a.z = a.tz = m.p[2]; a.px_ = a.x; a.pz_ = a.z; balanceBots(); syncRoomMeta();
+        a = makeActor({ id: from, name: String(m.n || 'Player').slice(0, 16), team: ffaLike() || coop() ? 0 : m.tm === 1 ? 1 : 0, remote: true, peer: true }); a.x = a.tx = m.p[0]; a.y = a.ty = m.p[1]; a.z = a.tz = m.p[2]; a.px_ = a.x; a.pz_ = a.z; if (!m.dd) { a.alive = true; a.hp = a.maxHp || 100; if (a.rig) a.rig.visible = true; } else a.respawnAt = T + RESPAWN; balanceBots(); syncRoomMeta();
       }
-      a.tx = m.p[0]; a.ty = m.p[1]; a.tz = m.p[2]; a.tyaw = m.yw; a.tpitch = m.pt; a.wid = m.w | 0; a.crouching = !!m.c; a.spd = +m.mv || 0; a.air = !!m.ar; a.rl = +m.rl; a.maxHp = clamp(+m.mh || 100, 100, 200); a.rg = clamp(+m.rg || 0, 0, 8); break;
+      a.tx = m.p[0]; a.ty = m.p[1]; a.tz = m.p[2]; a.tyaw = m.yw; a.tpitch = m.pt; a.wid = m.w | 0; a.crouching = !!m.c; a.spd = +m.mv || 0; a.air = !!m.ar; a.rl = +m.rl; a.maxHp = clamp(+m.mh || 100, 100, 200); a.rg = clamp(+m.rg || 0, 0, 8); a.idle = +m.ia; break;
     }
     case 'snap': {
-      if (G.role === 'host') { if (from < myId) yieldTo(from); break; }   // two hosts: lowest id keeps the room
+      if (G.role === 'host') { const mine = humans().length, theirs = m.hn | 0; if (!MP.probe && (theirs > mine || (theirs === mine && from < myId))) yieldTo(from); else if (MP.probe) P2P.send(joinMsg(), from); break; }
       followHost(from); if (G.role === 'client' && from === hostId && G.me) applySnap(m);
       break;
     }
@@ -6328,7 +6358,7 @@ function onNet(m, from) {
     case 'start': followHost(from); if (from === hostId && MP.lobby && G.role === 'client') { if (m.tdm) { closeLobbyUI(); sound.init(); enterPlay(); lock(); } else clientStart(m); } break;
     case 'map': {
       if (from !== hostId) break;
-      loadLevel(m.map || { idx: 0 }); for (const a of G.actors.values()) { a.rd = null; if (a.local) respawn(a); }
+      if (m.map) MP.spec = { ...m.map }; loadLevel(m.map || { idx: 0 }); for (const a of G.actors.values()) { a.rd = null; if (a.local) respawn(a); }
       showMsg(m.why || 'Map changed', 2000); break;
     }
     case 'chat': if (G.role === 'host') { const a = getActor(from); const s = cleanText(m.s); if (a && s.trim()) { chatShow(from, s); P2P.send({ t: 'chatb', id: from, s }); } } break;
@@ -6370,19 +6400,21 @@ function sendZS() {
 }
 function releaseOwned() { for (const a of G.actors.values()) if (a.zdel) { a.zdel = false; a.remote = true; a.tx = a.x; a.ty = a.y; a.tz = a.z; } }
 /** Host: respawn dead human peers, stream snapshots, keep the room advert fresh. Client: stream own state. */
-const AFK_MS = 120000;
+const AFK_MS = 600000;
+for (const ev of ['keydown', 'mousedown', 'mousemove', 'touchstart', 'wheel']) window.addEventListener(ev, () => { G.inputAt = performance.now(); }, true);
 function afkMoved(rec, a, now) { const mv = Math.hypot(a.x - rec.x, a.z - rec.z) > 0.6 || Math.abs((a.yaw || 0) - rec.yaw) > 0.03 || !a.alive; if (mv) { rec.x = a.x; rec.z = a.z; rec.yaw = a.yaw || 0; rec.t = now; } return now - rec.t > AFK_MS; }
 function kickedAfk() {
   endMatch(); try { if (document.exitPointerLock) document.exitPointerLock(); } catch (e) { /* ignore */ } showTitle();
-  const d = document.createElement('div'); d.textContent = 'You were removed from the game for being AFK (no movement for 2 minutes).'; d.style.cssText = 'position:fixed;left:50%;top:18px;transform:translateX(-50%);background:rgba(120,20,20,.92);color:#fff;padding:12px 18px;border-radius:8px;font:600 15px sans-serif;z-index:99;box-shadow:0 4px 16px rgba(0,0,0,.5)';
+  const d = document.createElement('div'); d.textContent = 'You were removed from the game for being AFK (nothing pressed for 10 minutes).'; d.style.cssText = 'position:fixed;left:50%;top:18px;transform:translateX(-50%);background:rgba(120,20,20,.92);color:#fff;padding:12px 18px;border-radius:8px;font:600 15px sans-serif;z-index:99;box-shadow:0 4px 16px rgba(0,0,0,.5)';
   document.body.appendChild(d); setTimeout(() => d.remove(), 9000);
 }
 function netTick() {
   if (!G.mp || !G.me) return;
   const now = performance.now();
-  { const r = G.afk || (G.afk = { x: G.me.x, z: G.me.z, yaw: G.me.yaw || 0, t: now }); if (afkMoved(r, G.me, now)) { kickedAfk(); return; } }
-  if (G.role === 'host') for (const a of [...G.actors.values()]) if (a.peer && !a.zmb && !a.bot) { const r = a.afkR || (a.afkR = { x: a.x, z: a.z, yaw: a.yaw || 0, t: now }); if (afkMoved(r, a, now - 6000)) { P2P.send({ t: 'kick', r: 'afk' }, a.id); feed(`<span style="color:#9fb0c4">${esc(a.name)} was removed (AFK)</span>`); removeActor(a); balanceBots(); } }
+  { const r = G.afk || (G.afk = { x: G.me.x, z: G.me.z, yaw: G.me.yaw || 0, t: now }); if (G.me.slp || (G.inputAt || 0) > r.t) r.t = now; if (afkMoved(r, G.me, now)) { kickedAfk(); return; } }
+  if (G.role === 'host') for (const a of [...G.actors.values()]) if (a.peer && !a.zmb && !a.bot) { const r = a.afkR || (a.afkR = { x: a.x, z: a.z, yaw: a.yaw || 0, t: now }); if (a.slp || (a.idle != null && a.idle < 590)) r.t = now; if (afkMoved(r, a, now - 20000)) { P2P.send({ t: 'kick', r: 'afk' }, a.id); feed(`<span style="color:#9fb0c4">${esc(a.name)} was removed (AFK)</span>`); removeActor(a); balanceBots(); } }
   if (MP.open) regionCheck();
+  if (G.role === 'client' && !G.cine) hostWatch(now);
   if (G.role === 'host') {
     for (const a of G.actors.values()) if (a.peer && !a.alive && !a.local && T >= a.respawnAt) { respawn(a); a.alive = true; P2P.send({ t: 'respawn', id: a.id }); }
     if (now >= nextSnap && !MP.probe) { nextSnap = now + 50; sendSnap(); }
