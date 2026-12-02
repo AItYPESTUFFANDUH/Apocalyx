@@ -4795,6 +4795,8 @@ function fireRay(sh, ox, oy, oz, dx, dy, dz, wid, opt) {
     const r = hitActor(a, ox, oy, oz, dx, dy, dz, tMax);
     if (r && r.t < tMax) { tMax = r.t; best = a; zone = r.zone; }
   }
+  let robE = null;
+  if (sh && sh.local && G.rob && G.gm === 'world') for (const e of robotList()) { if (e.ownerName && e.ownerName !== sh.name) continue; const t = rayAabb(ox, oy, oz, dx, dy, dz, e.x - 0.6, e.y - 0.05, e.z - 0.6, e.x + 0.6, e.y + e.mesh.userData.robot.top + 0.4, e.z + 0.6); if (t >= 0 && t < tMax) { tMax = t; best = null; robE = e; } }
   let ufoT = -1; if (G.ufo && !melee0(wid)) { const t = raySph(ox, oy, oz, dx, dy, dz, G.ufo.x, G.ufo.y, G.ufo.z, 17.5); if (t > 0 && t < tMax) { tMax = t; best = null; ufoT = t; } }
   if (!melee0(wid) || true) { // shots also strike dead bodies lying around: wound, spray, shove
     const rh = ragdolls.rayHit(ox, oy, oz, dx, dy, dz, Math.min(tMax, w.range));
@@ -4806,9 +4808,10 @@ function fireRay(sh, ox, oy, oz, dx, dy, dz, wid, opt) {
   }
   const hx = ox + dx * tMax, hy = oy + dy * tMax, hz = oz + dz * tMax;
   if (best) onActorHit(sh, best, zone, wid, opt, tMax, [dx, dy, dz], hx, hy, hz);
+  else if (robE) robotSend({ op: 'hurt', id: robE.id, d: Math.max(6, Math.min(300, (w.dmg || 6) * (w.pellets || 1))) });
   else if (ufoT > 0) ufoImpact(sh, wid, opt, hx, hy, hz, dx, dy, dz);
   else if (wh) impactFx(hx, hy, hz, wh.box, opt.quiet);
-  return { t: tMax, hit: !!best || ufoT > 0, wall: !!wh && !best && ufoT < 0 };
+  return { t: tMax, hit: !!best || ufoT > 0 || !!robE, wall: !!wh && !best && ufoT < 0 && !robE };
 }
 
 function onActorHit(sh, v, zone, wid, opt, dist, dir, px, py, pz) {
@@ -6159,10 +6162,12 @@ function yieldTo(id) { // another peer is also hosting and keeps the room: join 
   }, 900);
 }
 /** a client whose host has gone silent (without ever saying goodbye) moves on */
+setInterval(() => { try { if (G.role === 'host' && G.mp && (document.hidden || G.paused)) sendSnap(); } catch (e) { /* ignore */ } }, 1000);   // keep telling everyone we are here while the tab sleeps or the game is paused
 function hostWatch(now) {
   if (now - (MP.lastWatch || now) > 2000) MP.hostT = now;   // it was us that stalled
   MP.lastWatch = now;
   if (!MP.welcomed || MP.joining || MP.lobby || !MP.hostT || now - MP.hostT < 12000) return;
+  if (hostId && P2P.peers.has(hostId) && now - MP.hostT < 90000) return;   // still connected, just quiet
   const old = hostId, others = [...P2P.peers].filter((id) => id !== old), a = getActor(old); if (a && !a.bot) removeActor(a);
   releaseOwned(); MP.hostT = now; const nh = electHost([P2P.selfId, ...others]);
   if (nh === P2P.selfId) promoteToHost(); else { hostId = nh; showMsg('Lost the host - reconnecting', 2200); P2P.send({ t: 'sync', n: myName(), sk: mySkin, bl: [] }, nh); }
@@ -6202,7 +6207,11 @@ function applySnap(m) {
     if (p.al && !a.alive) { a.alive = true; a.rd = null; a.x = p.x; a.y = p.y; a.z = p.z; }
     else if (!p.al && a.alive) { a.alive = false; if (a.rig) a.rig.visible = false; }
   }
-  for (const a of [...G.actors.values()]) if (a.remote && !seen.has(a.id)) removeActor(a);
+  for (const a of [...G.actors.values()]) {
+    if (seen.has(a.id)) { a.snapMiss = 0; continue; }
+    if (a.remote) removeActor(a);
+    else if (a.zdel && a.zmb) { a.snapMiss = (a.snapMiss || 0) + 1; if (a.snapMiss >= 3) { a.zdel = false; removeActor(a); } }   // handed over to me, then removed by the host: a ghost
+  }
 }
 
 function relay(msg, exceptId) { const to = [...P2P.peers].filter((id) => id !== exceptId); if (to.length) P2P.send(msg, to); }
@@ -6812,7 +6821,7 @@ function dropLoot(v) {
   if (v.owned) for (const wid of v.owned) { if (wid === 0 || wid === 20 || WEAPONS[wid].type === 'melee') continue; const inv = v.inv[wid]; spawnItem('gun', v.x, v.z, { ...o(), w: wid, n: (inv.mag || 0) + (inv.res || 0) }); }
   if (v.armor > 0) spawnItem('armor', v.x, v.z, o());
   if (v.held) spawnItem(v.held.k, v.x, v.z, { ...o(), w: v.held.w, n: v.held.n });
-  for (const e of v.bag || []) spawnItem(e.k, v.x, v.z, { ...o(), n: e.n });
+  for (const e of v.bag || []) spawnItem(e.k, v.x, v.z, { ...o(), n: e.n, w: e.w || 0 });
   v.bag = []; v.held = null; v.armor = 0;
 }
 function dropCurrent() {
@@ -7332,8 +7341,23 @@ function addMat(me, k, n) {
 /** click a backpack stack: it goes to your hand, and what you held goes back if it can */
 function bagToHand(i) {
   const me = G.me, e = me.bag && me.bag[i]; if (!e) return; const h = me.held;
-  if (h && !isMat(h.k)) { showMsg('Empty your hand first (Q)', 1300); return; }
-  me.bag.splice(i, 1); if (h) me.bag.push({ k: h.k, n: h.n }); me.held = { k: e.k, n: e.n, w: 0 }; buildInventoryHUD(); sound.play('pickup', { vol: 0.6 });
+  me.bag.splice(i, 1); if (h) me.bag.push({ k: h.k, n: h.n, w: h.w || 0 }); me.held = { k: e.k, n: e.n, w: e.w || 0 }; buildInventoryHUD(); sound.play('pickup', { vol: 0.6 });
+}
+/** put whatever is in your hand away in the inventory */
+function stowHeld() {
+  const me = G.me, h = me && me.held; if (!h) return false; const bag = me.bag || (me.bag = []);
+  if (isMat(h.k)) {
+    let n = h.n || 1; for (const e of bag) if (n > 0 && e.k === h.k && e.n < STACK) { const q = Math.min(STACK - e.n, n); e.n += q; n -= q; }
+    while (n > 0 && bag.length < BAG_MAX) { const q = Math.min(STACK, n); bag.push({ k: h.k, n: q }); n -= q; }
+    if (n > 0) { h.n = n; showMsg('Inventory full', 1200); buildInventoryHUD(); return false; }
+  } else { if (bag.length >= BAG_MAX) { showMsg('Inventory full', 1200); return false; } bag.push({ k: h.k, n: h.n || 1, w: h.w || 0 }); }
+  me.held = null; ghostClear(); buildInventoryHUD(); sound.play('pickup', { vol: 0.6 }); return true;
+}
+/** merge stacks of the same block and group everything else after them */
+function sortBag(me) {
+  const tot = new Map(), other = []; for (const e of me.bag || []) if (isMat(e.k)) tot.set(e.k, (tot.get(e.k) || 0) + e.n); else other.push(e);
+  const out = []; for (const [k, n0] of [...tot].sort((a, b) => (a[0] < b[0] ? -1 : 1))) { let n = n0; while (n > 0) { const q = Math.min(STACK, n); out.push({ k, n: q }); n -= q; } }
+  me.bag = out.concat(other);
 }
 const addLog = (me) => addMat(me, 'log', 1);
 function chopTree(me, t, n) {
@@ -7416,7 +7440,7 @@ function logSwing() {
 }
 /** pieces: boxes relative to a base point, facing d (0 = -z, 1 = +x, 2 = +z, 3 = -x) */
 const PIECES = [
-  { k: 'wall', name: 'Wall' }, { k: 'ramp', name: 'Ramp' }, { k: 'spiral', name: 'Spiral stairs' }, { k: 'stairs', name: 'Tall stairs' }, { k: 'window', name: 'Window wall' }, { k: 'fence', name: 'Fence' }, { k: 'table', name: 'Table' }, { k: 'chair', name: 'Chair' }, { k: 'floor', name: 'Floor' }, { k: 'barricade', name: 'Barricade' }, { k: 'pillar', name: 'Pillar' }, { k: 'roof', name: 'Roof' }, { k: 'palisade', name: 'Palisade' }, { k: 'door', name: 'Doorway' }, { k: 'torch', name: 'Torch' }, { k: 'chest', name: 'Chest' }, { k: 'bed', name: 'Bed' }, { k: 'rail', name: 'Rail' }, { k: 'cart', name: 'Cart' }, { k: 'bench', name: 'Robotics bench' }, { k: 'flap', name: 'Cart flap wall' },
+  { k: 'wall', name: 'Wall' }, { k: 'ramp', name: 'Ramp' }, { k: 'spiral', name: 'Spiral stairs' }, { k: 'stairs', name: 'Tall stairs' }, { k: 'window', name: 'Window wall' }, { k: 'fence', name: 'Fence' }, { k: 'table', name: 'Table' }, { k: 'chair', name: 'Chair' }, { k: 'floor', name: 'Floor' }, { k: 'barricade', name: 'Barricade' }, { k: 'pillar', name: 'Pillar' }, { k: 'roof', name: 'Roof' }, { k: 'palisade', name: 'Palisade' }, { k: 'door', name: 'Doorway' }, { k: 'torch', name: 'Torch' }, { k: 'chest', name: 'Chest' }, { k: 'bed', name: 'Bed' }, { k: 'rail', name: 'Rail' }, { k: 'cart', name: 'Cart' }, { k: 'bench', name: 'Robotics bench' }, { k: 'flap', name: 'Cart flap wall' }, { k: 'planter', name: 'Planter box' },
 ];
 /* torch facing d: 0 standing on a floor, 1..4 fixed to a surface that faces +x, -x, +z, -z */
 const TORCH_N = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -7480,6 +7504,7 @@ function pieceBoxes(k, x, y, z, d) {
   }
   if (k === 'stairs') return [0, 1, 2, 3, 4, 5, 6].map((n) => R(-1.5, 1.5, -1.5 + n * 3 / 7, -1.5 + (n + 1) * 3 / 7, 0.4 * n, 0.4 * (n + 1)));
   if (k === 'flap') return [R(-1.5, -0.8, -0.15, 0.15, 0, 2.8), R(0.8, 1.5, -0.15, 0.15, 0, 2.8), R(-0.8, 0.8, -0.15, 0.15, 1.0, 2.8), ...posts(2.81)];
+  if (k === 'planter') return [B(x, z, 1.6, 1.6, y, y + 0.5)];
   if (k === 'window') return [R(-1.5, 1.5, -0.15, 0.15, 0, 1.05), R(-1.5, -0.7, -0.15, 0.15, 1.05, 2.05), R(0.7, 1.5, -0.15, 0.15, 1.05, 2.05), R(-1.5, 1.5, -0.15, 0.15, 2.05, 2.8), R(-0.04, 0.04, -0.05, 0.05, 1.05, 2.05), ...posts(2.81)];
   if (k === 'fence') return [-0.5, 0.5].map((u) => R(u - 0.09, u + 0.09, -0.09, 0.09, 0, 1.15)).concat([R(-1.5, 1.5, -0.05, 0.05, 0.38, 0.52), R(-1.5, 1.5, -0.05, 0.05, 0.82, 0.98)], posts(1.17));
   if (k === 'table') return [R(-0.8, 0.8, -0.5, 0.5, 0.72, 0.84)].concat([[-0.68, -0.38], [0.68, -0.38], [-0.68, 0.38], [0.68, 0.38]].map(([u, v]) => R(u - 0.07, u + 0.07, v - 0.07, v + 0.07, 0, 0.72)));
@@ -7571,11 +7596,13 @@ function placeBuild() {
     if (cartList().some((c) => Math.hypot(c.x - P.x, c.z - P.z) < 1.4 && Math.abs(c.y - P.y) < 1)) { showMsg('There is already a cart there', 900); return; }
     cartSend({ t: 'cart', op: 'add', x: P.x, y: P.y, z: P.z }); spendBuild(me, gh); showMsg('Cart placed. Press F on it to roll it', 2200); return;
   }
+  if (k === 'planter') { if (me.held.k !== 'log') { showMsg('Planter boxes are made from wood. Chop a tree for logs', 1600); return; } if (!G.cr && matCount(me, 'log') < 2) { showMsg('A planter box needs 2 logs', 1400); return; } }
   if (Math.hypot(P.x - me.x, P.z - me.z) < 0.9 && Math.abs(P.y - me.y) < 1.5 && k !== 'rail' && k !== 'barricade' && k !== 'floor' && k !== 'roof' && k !== 'torch') { showMsg('Too close \u2014 move the outline away', 900); return; }
   if (slotTaken(k, P)) { showMsg('Something is already built there', 900); return; }
   const bd = makeBuild(k, P.x, P.y, P.z, P.d, null, me.held.k); achStat('built'); if (k === 'palisade') achStat('pal');
   if (G.mp) { const msg = { t: 'bd', i: bd.id, k, x: P.x, y: P.y, z: P.z, d: P.d, mt: bd.mat }; if (G.role === 'host') P2P.send(msg); else if (hostId) P2P.send(msg, hostId); }
-  spendBuild(me, gh);
+  spendBuild(me, gh); if (k === 'planter' && !G.cr && me.held && me.held.k === 'log') spendBuild(me, gh);
+  if (k === 'planter') showMsg('Planter box placed. Hold tree seeds and click it: up to 4 plants', 3000);
 }
 /** why the lab bench cannot go here ('' = it can) */
 function benchProblem(P) {
@@ -7649,7 +7676,7 @@ function svDel(id) { try { store.removeItem('apx_w_' + id); store.setItem('apx_w
 function svCollect() {
   const L = G.level, me = G.me; if (!G.save || !L || !me || !me.alive || G.tut || G.demo || G.gm !== 'world') return null;
   const d = { v: 1, id: G.save.id, name: G.save.name, mp: !!G.save.mp, seed: L.seed, solo: !!G.solo, hc: !!G.hc, cr: !!G.cr, t: Date.now(), tod: G.tod,
-    me: { x: me.x, y: me.y, z: me.z, yaw: me.yaw, hp: me.hp, armor: me.armor || 0, cur: me.cur, owned: me.owned ? [...me.owned] : null, inv: me.inv.map((i) => [i.mag, i.res]), slotSel: me.slotSel, bed: me.tent && me.tent.bed ? me.tent : null, held: me.held ? { k: me.held.k, n: me.held.n, w: me.held.w } : null, bag: (me.bag || []).map((e) => ({ k: e.k, n: e.n })), kills: me.kills || 0 } };
+    me: { x: me.x, y: me.y, z: me.z, yaw: me.yaw, hp: me.hp, armor: me.armor || 0, cur: me.cur, owned: me.owned ? [...me.owned] : null, inv: me.inv.map((i) => [i.mag, i.res]), slotSel: me.slotSel, bed: me.tent && me.tent.bed ? me.tent : null, held: me.held ? { k: me.held.k, n: me.held.n, w: me.held.w } : null, bag: (me.bag || []).map((e) => ({ k: e.k, n: e.n, w: e.w | 0 })), kills: me.kills || 0 } };
   if (G.wreck) d.wreck = G.wreck.save();
   if (G.save.mp) { d.pvp = MP.spec && MP.spec.pvp ? 1 : 0; }
   if (!G.mp || !G.save.mp || !MP.open) {
@@ -7678,7 +7705,7 @@ function svApplyMe(me, d, pos) {
   if (m.owned && me.owned) me.owned = new Set(m.owned); if (m.slotSel) me.slotSel = m.slotSel;
   if (m.cur != null && hasW(me, m.cur)) me.cur = m.cur; me.armor = m.armor || 0; me.kills = m.kills || me.kills;
   if (!G.mp && m.hp > 0) me.hp = Math.min(me.maxHp, m.hp);
-  me.held = m.held && IK[m.held.k] ? m.held : null; me.bag = (m.bag || []).filter((e) => e && isMat(e.k) && e.n > 0).slice(0, BAG_MAX).map((e) => ({ k: e.k, n: Math.min(STACK, e.n | 0) }));
+  me.held = m.held && IK[m.held.k] ? m.held : null; me.bag = (m.bag || []).filter((e) => e && IK[e.k] && e.n > 0).slice(0, BAG_MAX).map((e) => ({ k: e.k, n: isMat(e.k) ? Math.min(STACK, e.n | 0) : Math.max(1, e.n | 0), w: e.w | 0 }));
   if (pos && L) { me.x = m.x; me.z = m.z; me.y = Math.max(L.surfaceY(m.x, m.z), 0) + 0.1; me.v.x = me.v.y = me.v.z = 0; me.yaw = m.yaw || 0; me.tx = me.x; me.ty = me.y; me.tz = me.z; }
   me.ws = newWS(); me.ws.swapT = me.ws.swapDur; showViewModel(); buildInventoryHUD();
 }
@@ -10777,8 +10804,9 @@ function robotApply(m, who) {
     if (R.m.size >= R_MAX) { for (const [k, n] of Object.entries(robotCost(bp))) { if (isMat(k)) spawnItem(k, x, z, { n, y: y + 1 }); else for (let i = 0; i < n; i++) spawnItem('p_' + k, x, z, { y: y + 1 }); } return; }
     addRobot('r' + Date.now().toString(36) + (R.n++), bp, x, y, z, { owner: who.id, ownerName: who.name, yaw: who.yaw + Math.PI });
   } else {
-    const e = R.m.get(m.id); if (!e || Math.hypot(e.x - who.x, e.z - who.z) > (m.op === 'mode' ? 60 : 7)) return;
+    const e = R.m.get(m.id); if (!e || Math.hypot(e.x - who.x, e.z - who.z) > (m.op === 'mode' ? 60 : m.op === 'hurt' ? 200 : 7)) return;
     if (m.op === 'mode') { if (!R_MODES.includes(m.mode) || e.st.still) return; e.mode = m.mode; e.home = { x: e.x, y: G.level.surfaceY(e.x, e.z), z: e.z }; if (!e.st.fly) e.home.y = e.y; e.dest = null; e.owner = who.id; e.ownerName = who.name; }
+    else if (m.op === 'hurt') { if (e.ownerName && e.ownerName !== who.name) return; e.hp -= clamp(+m.d || 0, 1, 300); fx.sparks(e.x, e.y + 0.6, e.z, 0, 1, 0, 10); sound.play('imp_metal', { pos: { x: e.x, z: e.z }, vol: 0.8 }); if (e.hp <= 0) robotDestroy(e); }
     else if (m.op === 'fix') e.hp = Math.min(e.maxHp, e.hp + (m.mat === 'scrap' ? 60 : 30));
     else if (m.op === 'del') { const cost = robotCost(e.bp); for (const [k, n] of Object.entries(cost)) { if (isMat(k)) spawnItem(k, e.x, e.z, { n, y: e.y + 1 }); else for (let i = 0; i < n; i++) spawnItem('p_' + k, e.x + rnd(-0.5, 0.5), e.z + rnd(-0.5, 0.5), { y: e.y + 1 }); } robotRemove(e, false); }
   }
@@ -10836,7 +10864,6 @@ function labTick(dt) {
   for (const [k, l] of R.labs) if (!want.has(k)) { labDrop(l); R.labs.delete(k); }
   const me = G.me, told = R.told || (R.told = new Set());
   for (const l of R.labs.values()) {
-    if (!told.has(l.key) && Math.hypot(l.x - me.x, l.z - me.z) < 55) { told.add(l.key); showMsg('A research bunker is nearby. Look for the blue light', 3200); }
     if (isAuth() && !(R.looted || (R.looted = new Set())).has(l.key) && people.some((p) => Math.hypot(p.x - l.x, p.z - l.z) < 30)) {
       R.looted.add(l.key); const rr = labRng(labHash(Math.round(l.x), Math.round(l.z), G.level.seed + 31) * 4294967296);
       const list = ['servo', 'servo', 'prop', 'prop', ...Array.from({ length: 4 }, () => LAB_LOOT[Math.floor(rr() * LAB_LOOT.length)])]; if (l.key === '0,0') list.push('aicore', 'aturret', 'cargo');
@@ -10853,7 +10880,7 @@ function robotEffects(dt) {
   if (scanners.length && !R.lights) { R.lights = [0, 1].map(() => { const l = new THREE.SpotLight(0xdff6ff, 0, 38, 0.62, 0.5, 1.1); scene.add(l); scene.add(l.target); return l; }); }
   if (R.lights) { const near = scanners.slice().sort((a, b) => Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z)); R.lights.forEach((l, i) => { const e = near[i]; if (!e) { l.intensity = 0; return; } const a = e.target ? e.aim : e.yaw + Math.sin(T * 1.4) * 1.2, y = e.y + e.mesh.userData.robot.top + 0.35; l.intensity = 60; l.position.set(e.x, y, e.z); l.target.position.set(e.x - Math.sin(a) * 10, e.y + 0.4, e.z - Math.cos(a) * 10); }); }
   let n = 0;
-  if (scanners.length) for (const z of G.actors.values()) {
+  if (cfg.lidarDots && scanners.length) for (const z of G.actors.values()) {
     if (n >= 24 || !z.zmb || !z.alive || z.buried || !scanners.some((e) => Math.hypot(z.x - e.x, z.z - e.z) < 28)) continue;
     let m = R.marks[n]; if (!m) { m = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 0.16), new THREE.MeshBasicMaterial({ color: 0xff3b30, depthTest: false, transparent: true, fog: false })); m.renderOrder = 998; m.rotation.set(0.6, 0.6, 0); scene.add(m); R.marks[n] = m; }
     m.visible = true; m.position.set(z.x, z.y + (z.zk === 'M' ? 5 : 2.15), z.z); n++;
@@ -11034,7 +11061,7 @@ const CreativeUI = {
     if (G.gui !== 'cr') return; guiEl.style.display = 'none'; crEl.style.display = 'flex';
     const items = Object.keys(IK).filter((k) => !isPart(k) && !CR_MATS.includes(k)).sort();
     crEl.innerHTML = `<div id="crBox"><h3>CREATIVE — Y to close</h3>
-<div><button data-cr="day">Day</button><button data-cr="night">Night</button><button data-cr="heal">Full health</button><button data-cr="clear">Remove all zombies</button><button data-cr="fly">Toggle flying</button><button data-cr="builder">BUILD ANY ROBOT (free)</button></div>
+<div><button data-cr="day">Day</button><button data-cr="night">Night</button><button data-cr="heal">Full health</button><button data-cr="clear">Remove all zombies</button><button data-cr="nobots">Remove all robots</button><button data-cr="fly">Toggle flying</button><button data-cr="builder">BUILD ANY ROBOT (free)</button></div>
 <h4>SPAWN IN FRONT OF YOU</h4><div>${CR_SPAWN.map((s, i) => `<button data-cr="sp" data-v="${i}">${s[0]}</button>`).join('')}</div>
 <h4>SKY AND EVENTS (host)</h4><div><button data-cr="ufo">Call a UFO</button><button data-cr="noufo">Send UFO away</button><button data-cr="moon">Blood moon</button><button data-cr="red">Supply plane</button></div>
 <h4>ROBOTS</h4><div>${CR_ROBOTS.map((s, i) => `<button data-cr="rb" data-v="${i}">${s[0]}</button>`).join('')}</div>
@@ -11049,6 +11076,7 @@ const CreativeUI = {
     else if (a === 'fly') { me.fly = !me.fly; me.v.y = 0; }
     else if (a === 'builder') { CreativeUI.close(); RobotBuilderUI.open({ x, y: me.y, z }); return; }
     else if (a === 'clear') { for (const q of [...G.actors.values()]) if (q.zmb && q.alive) { if (isAuth()) damageActor(q, me, 9999, 1, false, [0, 1, 0], [q.x, q.y + 1, q.z], { x: me.x, z: me.z }); } }
+    else if (a === 'nobots') { if (isAuth()) for (const e of robotList()) robotDestroy(e); }
     else if (a === 'item') { if (isMat(v)) { me.held = { k: v, n: 7, w: 0 }; } else me.held = { k: v, n: 1, w: 0 }; buildInventoryHUD(); }
     else if (a === 'part') gainPart(v, 20, true);
     else if (!isAuth()) { showMsg('Only the host can spawn things', 1500); return; }
@@ -11095,6 +11123,8 @@ function dressBuild(bd) {
   } else if (bd.k === 'chest') {
     bd.items = bd.items || []; part(1.12, 0.16, 0.76, 0x7a5228, 0, 0.76, 0);
     for (const x of [-0.4, 0.4]) part(0.1, 0.88, 0.8, 0x3a3d42, x, 0.43, 0); part(0.16, 0.18, 0.84, 0xd9b232, 0, 0.62, 0);
+  } else if (bd.k === 'planter') {
+    part(1.36, 0.06, 1.36, 0x4a3420, 0, 0.5, 0); for (const [u, v] of [[-0.4, -0.4], [0.4, -0.4], [-0.4, 0.4], [0.4, 0.4]]) part(0.34, 0.03, 0.34, 0x3b2918, u, 0.54, v);
   } else if (bd.k === 'bed') {
     part(1.0, 0.18, 2.0, 0xb83a32, 0, 0.52, 0); part(0.8, 0.14, 0.42, 0xf0ead8, 0, 0.68, -0.72); part(1.14, 0.7, 0.12, 0x4a3018, 0, 0.55, -1.05);
   }
@@ -11128,6 +11158,7 @@ function plantMesh(p) {
     g.add(ibox(0.62, 0.06, 0.62, 0x4a3220, 0, 0.03, 0)); const h = 0.08 + 0.38 * q;
     for (const [x, z] of [[-0.16, -0.12], [0.15, -0.05], [-0.04, 0.17]]) { g.add(ibox(0.04, h, 0.04, 0x4f9a30, x, h / 2, z), ibox(0.16 * (0.4 + q), 0.03, 0.06, 0x62b53c, x, h, z, 0.7), ibox(0.06, 0.03, 0.14 * (0.4 + q), 0x62b53c, x, h * 0.75, z, 0.2)); if (q >= 1) cropVeg(g, p.k, x + 0.04, p.k === 'carrot' || p.k === 'potato' ? 0.13 : h * 0.7, z + 0.04, 1.15); }
   }
+  if (p.k === 'tree' && G.level && p.y > G.level.terrainH(p.x, p.z) + 0.3) g.scale.setScalar(0.5);
   g.position.set(p.x, p.y, p.z); return g;
 }
 function plantShow(p) { if (p.mesh) scene.remove(p.mesh); p.mesh = plantMesh(p); scene.add(p.mesh); p.stage = Math.floor(p.g * 8); }
@@ -11197,6 +11228,15 @@ function plantHeld(me, h) {
   const L = G.level, f = aimBasis(me).f, ey = eyeHeight(me), hit = f[1] < -0.15 ? L.raycast(me.x, ey, me.z, f[0], f[1], f[2], 4.5, true) : null;
   if (!hit) { showMsg('Look at the ground to plant', 1200); return; }
   const x = me.x + f[0] * hit.t, y = ey + f[1] * hit.t, z = me.z + f[2] * hit.t, top = L.terrainH(x, z), tree = h.k === 'tseed';
+  const pl = G.builds.find((b) => b.k === 'planter' && Math.abs(x - b.x) < 0.9 && Math.abs(z - b.z) < 0.9 && Math.abs(y - (b.y + 0.5)) < 0.3);
+  if (pl) {
+    const ty = pl.y + 0.5, plants = [...farmOf().plants.values()], free = [[-0.4, -0.4], [0.4, -0.4], [-0.4, 0.4], [0.4, 0.4]].map(([u, v]) => ({ x: pl.x + u, z: pl.z + v })).filter((q) => !plants.some((p) => Math.hypot(p.x - q.x, p.z - q.z) < 0.3 && Math.abs(p.y - ty) < 0.1));
+    if (!free.length) { showMsg('This planter box is full (4 plants)', 1400); return; }
+    if (plants.length >= PLANT_MAX) { showMsg('The farm is full', 1100); return; }
+    free.sort((a, c) => Math.hypot(a.x - x, a.z - z) - Math.hypot(c.x - x, c.z - z)); const q = free[0];
+    farmSend({ t: 'farm', op: 'plant', k: h.k, x: +q.x.toFixed(2), y: +ty.toFixed(2), z: +q.z.toFixed(2) });
+    h.n = (h.n || 1) - 1; if (h.n <= 0) me.held = null; buildInventoryHUD(); sound.play('pickup', { vol: 0.6 }); showMsg((tree ? 'Tree seed' : 'Seed') + ' planted in the box (' + (5 - free.length) + '/4)', 1100); G.hand.useT = 0; return;
+  }
   if ((hit.box && hit.box.type !== 10) || Math.abs(y - top) > 0.15 || (L.waterAt && L.waterAt(x, z))) { showMsg('Seeds need open ground', 1200); return; }
   for (const p of farmOf().plants.values()) if (Math.hypot(p.x - x, p.z - z) < (tree || p.k === 'tree' ? 2.4 : 0.7)) { showMsg('Too close to another plant', 1100); return; }
   if (tree && (G.builds.some((b) => Math.hypot(b.x - x, b.z - z) < 2.5) || Math.hypot(x - me.x, z - me.z) < 1)) { showMsg('A tree needs more room', 1100); return; }
@@ -11229,6 +11269,7 @@ function farmF(me) {
   if (p.g < 1) { showMsg('Still growing: ' + Math.floor(p.g * 100) + '%', 1100); return true; }
   const k = p.k, n = 2 + Math.floor(Math.random() * 2); farmSend({ t: 'farm', op: 'harvest', id: p.id }); giveStack(me, k, n, 10); if (Math.random() < 0.6) dropItem('seed', { n: 1 + Math.floor(Math.random() * 2), speed: 1.2 }); showMsg('Picked ' + n + ' x ' + IK[k].name, 1500); return true;
 }
+const onPlanter = (p) => p.y > G.level.terrainH(p.x, p.z) + 0.3 && G.builds.some((b) => b.k === 'planter' && Math.abs(b.x - p.x) < 0.9 && Math.abs(b.z - p.z) < 0.9 && Math.abs(b.y + 0.5 - p.y) < 0.1);
 function farmTick(dt) {
   const L = G.level, me = G.me; if (!L || !me || G.demo || G.gm !== 'world') return;
   const F = farmOf();
@@ -11240,10 +11281,10 @@ function farmTick(dt) {
     for (const [key, t] of F.picked) { if (t <= step) F.picked.delete(key); else F.picked.set(key, t - step); }
   }
   for (const p of F.plants.values()) {
-    const top = L.terrainH(p.x, p.z); if (Math.abs(top - p.y) > 0.05) { p.y = top; plantDrop(p); }
+    const top = L.terrainH(p.x, p.z); if (Math.abs(top - p.y) > 0.05 && !onPlanter(p)) { p.y = top; plantDrop(p); }
     if (!p.mesh || Math.floor(p.g * 8) !== p.stage) plantShow(p);
     p.mesh.visible = Math.hypot(p.x - me.x, p.z - me.z) < 90;
-    if (p.k === 'tree' && p.g >= 1 && !p.box && ![...G.actors.values()].some((a) => a.alive && Math.hypot(a.x - p.x, a.z - p.z) < 0.9)) p.box = L.addDyn({ x0: p.x - 0.35, x1: p.x + 0.35, z0: p.z - 0.35, z1: p.z + 0.35, y0: p.y, y1: p.y + 3.2, type: 5 });
+    if (p.k === 'tree' && p.g >= 1 && !p.box && !onPlanter(p) && ![...G.actors.values()].some((a) => a.alive && Math.hypot(a.x - p.x, a.z - p.z) < 0.9)) p.box = L.addDyn({ x0: p.x - 0.35, x1: p.x + 0.35, z0: p.z - 0.35, z1: p.z + 0.35, y0: p.y, y1: p.y + 3.2, type: 5 });
   }
   F.scan -= dt; if (F.scan <= 0) { F.scan = 0.7; grassScan(me); }
   if (G.role === 'host') { F.sync -= dt; if (F.sync <= 0) { F.sync = 2; P2P.send({ t: 'farms', l: [...F.plants.values()].map((p) => [p.id, p.k, p.x, p.y, p.z, +p.g.toFixed(3)]), p: [...F.picked.keys()] }); } }
@@ -11360,7 +11401,7 @@ const KNIFE_IDS = [0, 20];
 function slotHtml(o) {
   if (!o) return '<button class="gS" disabled></button>';
   const url = itemIcon(o.k, o.w);
-  return `<button class="gS${o.cur ? ' cur' : ''}" data-act="${o.act}" data-i="${o.i}" data-name="${esc(o.name)}" title="${esc(o.name)}"${o.off ? ' disabled' : ''}>${url ? `<img src="${url}" alt="">` : `<i>${esc(o.name)}</i>`}<b>${esc(String(o.count || ''))}</b></button>`;
+  return `<button class="gS${o.cur ? ' cur' : ''}"${o.act === 'held' || o.act === 'storeh' || o.act === 'bag' ? ' draggable="true"' : ''} data-act="${o.act}" data-i="${o.i}" data-name="${esc(o.name)}" title="${esc(o.name)}"${o.off ? ' disabled' : ''}>${url ? `<img src="${url}" alt="">` : `<i>${esc(o.name)}</i>`}<b>${esc(String(o.count || ''))}</b></button>`;
 }
 function weaponSlots(chest) {
   const me = G.me, ids = me.owned ? [...me.owned] : WEAPONS.map((w, i) => i).filter((i) => hasW(me, i));
@@ -11371,14 +11412,14 @@ function guiRender(force) {
   const me = G.me, kind = G.gui; if (!kind || !me || kind === 'robot' || kind === 'carve' || kind === 'cr') return; const b = kind === 'chest' ? openChest() : null;
   const sig = [kind, me.cur, me.owned ? [...me.owned].map((i) => i + ':' + me.inv[i].mag + ':' + me.inv[i].res).join() : '', me.held ? me.held.k + me.held.w + ':' + me.held.n : '', Math.ceil(me.armor || 0), b ? JSON.stringify(b.items) : '', JSON.stringify(me.bag || []), JSON.stringify(G.parts || {})].join('|');
   if (!force && guiEl.dataset.sig === sig) return; guiEl.dataset.sig = sig;
-  const grid = (list, min) => { const a = list.map(slotHtml); while (a.length < min || a.length % 8) a.push(slotHtml(null)); return `<div class="gGrid">${a.join('')}</div>`; };
+  const grid = (list, min, drop) => { const a = list.map(slotHtml); while (a.length < min || a.length % 8) a.push(slotHtml(null)); return `<div class="gGrid"${drop ? ' data-drop="' + drop + '"' : ''}>${a.join('')}</div>`; };
   let html = '';
   if (b) html += `<h3>${b.robot ? 'ROBOT CARGO' : 'CHEST'}  ${b.items.length}/${b.max || CHEST_MAX} \u2014 click to take</h3>` + grid(b.items.map((e, i) => ({ k: e.k, w: e.w, name: entryName(e), count: e.k === 'gun' ? e.n : e.n > 1 ? e.n : '', act: 'take', i })), b.max || CHEST_MAX);
   html += `<h3>${b ? 'YOUR THINGS \u2014 click to store' : 'WEAPONS \u2014 click to use'}</h3>` + grid(weaponSlots(!!b), 8);
-  html += '<h3>IN YOUR HAND</h3>' + grid([heldSlot(b ? 'storeh' : 'held')].filter(Boolean), 8);
-  html += `<h3>INVENTORY \u2014 stacks of ${STACK}, click to ${b ? 'store' : 'hold'}</h3>` + grid((me.bag || []).map((e, i) => ({ k: e.k, w: 0, name: IK[e.k].name + ' x' + e.n, count: e.n, act: b ? 'storebag' : 'bag', i })), BAG_MAX);
+  html += '<h3>IN YOUR HAND \u2014 drag it into your inventory to put it away</h3>' + grid([heldSlot(b ? 'storeh' : 'held')].filter(Boolean), 8, 'hand');
+  html += `<h3>INVENTORY \u2014 stacks of ${STACK}, click to ${b ? 'store' : 'hold'}</h3>` + grid((me.bag || []).map((e, i) => ({ k: e.k, w: e.w || 0, name: entryName(e), count: e.n > 1 ? e.n : '', act: b ? 'storebag' : 'bag', i })), BAG_MAX, 'bag');
   if (!b) { const have = Object.entries(pouch()).filter(([k, n]) => n > 0 && RPART[k]); if (have.length) html += '<h3>ROBOT PARTS</h3><div style="display:flex;flex-wrap:wrap;gap:4px 14px">' + have.map(([k, n]) => `<span>${RPART[k].name} \u00d7${n}</span>`).join('') + '</div>'; }
-  html += `<div id="guiName"></div><div id="guiBar"><span>Armour ${Math.ceil(me.armor || 0)} / ${me.armMax || 100}</span>${!b && me.held ? '<button data-act="drop">Drop held item</button>' : ''}<button data-act="close">Close (${b ? 'F' : 'E'})</button></div>`;
+  html += `<div id="guiName"></div><div id="guiBar"><span>Armour ${Math.ceil(me.armor || 0)} / ${me.armMax || 100}</span>${!b && me.held ? '<button data-act="drop">Drop held item</button>' : ''}<button data-act="sort">Sort</button><button data-act="close">Close (${b ? 'F' : 'E'})</button></div>`;
   guiEl.innerHTML = `<div id="guiBox">${html}</div>`;
 }
 function guiOpen(kind) {
@@ -11390,16 +11431,27 @@ function guiClose(relock) {
   if (relock && G.mode === 'play') lock();
 }
 function guiTick() { if (!G.gui) return; if (!G.me || !G.me.alive || G.mode !== 'play') guiClose(false); else if (G.gui === 'chest') chestHud(); else guiRender(); }
+let gDrag = null;
+guiEl.addEventListener('dragstart', (e) => { const t = e.target.closest ? e.target.closest('[data-act]') : null; const a = t && t.dataset.act; if (a === 'held' || a === 'storeh' || a === 'bag') { gDrag = { a, i: +t.dataset.i }; try { e.dataTransfer.setData('text/plain', a); e.dataTransfer.effectAllowed = 'move'; } catch (x) { /* ignore */ } } else { gDrag = null; e.preventDefault(); } });
+guiEl.addEventListener('dragover', (e) => { if (gDrag && e.target.closest('[data-drop]')) e.preventDefault(); });
+guiEl.addEventListener('drop', (e) => {
+  const z = e.target.closest('[data-drop]'), d = gDrag; gDrag = null; if (!z || !d || !G.me) return; e.preventDefault();
+  if (z.dataset.drop === 'bag' && (d.a === 'held' || d.a === 'storeh')) stowHeld(); else if (z.dataset.drop === 'hand' && d.a === 'bag') bagToHand(d.i);
+  guiRender(true);
+});
+guiEl.addEventListener('dragend', () => { gDrag = null; });
 guiEl.addEventListener('mouseover', (e) => { const s = e.target.closest('[data-name]'), n = document.getElementById('guiName'); if (n) n.textContent = s ? s.dataset.name : ''; });
 guiEl.addEventListener('click', (e) => {
   const s = e.target.closest('[data-act]'), me = G.me; if (!s || !me) return; const act = s.dataset.act, i = +s.dataset.i, b = openChest();
   if (act === 'close') { guiClose(true); return; }
   if (act === 'equip') selectWeapon(i);
+  else if (act === 'sort') { sortBag(me); sound.play('pickup', { vol: 0.5 }); }
+  else if (act === 'held' && !b) stowHeld();
   else if (act === 'drop' && me.held) { dropItem(me.held.k, { w: me.held.w, n: me.held.n }); me.held = null; buildInventoryHUD(); }
   else if (b && act === 'take') { const it = b.items[i]; if (it) { if (it.k !== 'gun' && !isPart(it.k) && me.held && !(isMat(it.k) ? bagRoom(me, it.k) >= it.n : me.held.k === it.k)) showMsg('Your hands are full', 1500); else chestOp(b, 'take', it); } }
   else if (b && act === 'storew') chestStoreGun(b, i);
   else if (act === 'bag' && !b) bagToHand(i);
-  else if (b && act === 'storebag' && me.bag && me.bag[i]) { if (b.items.length >= (b.max || CHEST_MAX)) showMsg('It is full', 1100); else { const [e] = me.bag.splice(i, 1); sound.play('pickup', { vol: 0.8 }); chestOp(b, 'put', { k: e.k, w: 0, n: e.n }); } }
+  else if (b && act === 'storebag' && me.bag && me.bag[i]) { if (b.items.length >= (b.max || CHEST_MAX)) showMsg('It is full', 1100); else { const [e] = me.bag.splice(i, 1); sound.play('pickup', { vol: 0.8 }); chestOp(b, 'put', { k: e.k, w: e.w || 0, n: e.n }); } }
   else if (b && act === 'storeh' && me.held) { if (b.items.length >= (b.max || CHEST_MAX)) showMsg('It is full', 1100); else { const it = { k: me.held.k, w: me.held.w || 0, n: me.held.n || 0 }; me.held = null; buildInventoryHUD(); sound.play('pickup', { vol: 0.8 }); chestOp(b, 'put', it); } }
   guiRender();
 });
@@ -11419,7 +11471,7 @@ function spillChest(b) { if (b.k !== 'chest' || !isAuth() || !b.items) return; f
 const buildExtra = (b) => ({ bh: b.bh || undefined, op: b.open ? 1 : undefined, it: b.items && b.items.length ? b.items : undefined });
 function applyExtra(b, q) { if (!b || !q) return; if (q.bh) b.bh = q.bh | 0; if (b.k === 'chest' && Array.isArray(q.it)) b.items = q.it.slice(0, CHEST_MAX).map(cleanEntry).filter(Boolean); if (q.op) setDoor(b, true); }
 
-window.__game = { CreativeUI, ultraApply, existingFarm, farmOf, cfg, RoboticsSystem, RobotBuilderUI, robotList, buildRobotMesh, cleanBlueprint, robotStats, robotCost, robotApply, robotSave, pouch, gainPart, spendMat, labSpot, aimedRobot, cartList, cartApply, cartClear, makeCartSave: () => cartSave(), rayRail: () => aimedRail(G.me), startBloodMoon, spawnSurvivor, spawnBoss, igniteAt, ACH, achStat, achData: () => achData, svSave, svIdx, svGet, endMatch, applyGfx, cfg, startSP, spawnZombie, launchRocket, rocketBoom, stepSurf, ZK, makeBuild, pieceBoxes, mineSwing, addMat, PIECES, WEAPONS, selectWeapon, fx, WX, wxKind, chatShow, sendChat, openChat, closeChat, toggleMap, drawMap, useHeld, takeHeld, TRK_KEYS, rebuildRig, lookOf, cleanText, SKINS, killActor, grabItem, hitActor, fireRay, ufoExplode, ufoSync, ufoDamage, throwEbomb, canHurt, sound, hitBuild, impactFx, spawnZombie, zvoice, G, cfg, save, UPS, buyUpgrade, award, openShop, openSettings, applyCfg, renderSettings, fx, MP, P2P, CG, selectWeapon, selectSlot, createRoom, joinRoom, quickPlay, startSP, balanceBots, humans, shootOnce, startReload, bloodAt, damageActor, killActor, onNet, setPaused, showPanel, showTitle, setTrigger: (v) => { trigger = v; }, getT: () => T, keys, spawnItem, dropCurrent, useHeld, takeHeld, handRelease, itemsTick, dropLoot, spawnZombie, spawnAlly, balanceParty, playOpen, spawnCar, enterCar, exitCar, felTree, chopTree, punchGround, digCellNet, climbTick, zClimb, placeBuild, ghostSet, ghostTick, makeBuild, addLog, logSwing, bmOpen, bmMove, bmClose, IK };
+window.__game = { plantHeld, stowHeld, sortBag, farmOf, applySnap, fireRay, robotSend, CreativeUI, ultraApply, existingFarm, farmOf, cfg, RoboticsSystem, RobotBuilderUI, robotList, buildRobotMesh, cleanBlueprint, robotStats, robotCost, robotApply, robotSave, pouch, gainPart, spendMat, labSpot, aimedRobot, cartList, cartApply, cartClear, makeCartSave: () => cartSave(), rayRail: () => aimedRail(G.me), startBloodMoon, spawnSurvivor, spawnBoss, igniteAt, ACH, achStat, achData: () => achData, svSave, svIdx, svGet, endMatch, applyGfx, cfg, startSP, spawnZombie, launchRocket, rocketBoom, stepSurf, ZK, makeBuild, pieceBoxes, mineSwing, addMat, PIECES, WEAPONS, selectWeapon, fx, WX, wxKind, chatShow, sendChat, openChat, closeChat, toggleMap, drawMap, useHeld, takeHeld, TRK_KEYS, rebuildRig, lookOf, cleanText, SKINS, killActor, grabItem, hitActor, fireRay, ufoExplode, ufoSync, ufoDamage, throwEbomb, canHurt, sound, hitBuild, impactFx, spawnZombie, zvoice, G, cfg, save, UPS, buyUpgrade, award, openShop, openSettings, applyCfg, renderSettings, fx, MP, P2P, CG, selectWeapon, selectSlot, createRoom, joinRoom, quickPlay, startSP, balanceBots, humans, shootOnce, startReload, bloodAt, damageActor, killActor, onNet, setPaused, showPanel, showTitle, setTrigger: (v) => { trigger = v; }, getT: () => T, keys, spawnItem, dropCurrent, useHeld, takeHeld, handRelease, itemsTick, dropLoot, spawnZombie, spawnAlly, balanceParty, playOpen, spawnCar, enterCar, exitCar, felTree, chopTree, punchGround, digCellNet, climbTick, zClimb, placeBuild, ghostSet, ghostTick, makeBuild, addLog, logSwing, bmOpen, bmMove, bmClose, IK };
 
 window.addEventListener('pointerdown', () => sound.init(), { once: true });          // audio needs a user gesture
 document.addEventListener('visibilitychange', () => { const c = sound.ctx; if (!c || !c.suspend) return; (document.hidden ? c.suspend() : c.resume()).catch(() => {}); });
