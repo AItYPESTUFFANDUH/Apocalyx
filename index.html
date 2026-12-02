@@ -1560,7 +1560,7 @@ class Level {
 
   /** Highest solid top under (x,z) that is <= maxY. */
   groundAt(x, z, maxY = 1e9) {
-    const l = this.nearby(x, z, x, z, this._tmp); let g = 0;
+    const l = this.nearby(x, z, x, z, this._tmp); let g = this.holeAt(x, z) ? -9 : 0;
     for (const b of l) if (b.y1 <= maxY && b.y1 > g) g = b.y1;
     return g;
   }
@@ -1585,7 +1585,7 @@ class Level {
         if (v.z > 0) p.z = b.z0 - hw - 1e-3; else if (v.z < 0) p.z = b.z1 + hw + 1e-3; v.z = 0;
       }
     }
-    let ground = 0, ceil = Infinity;
+    let ground = this.holeAt(p.x, p.z) ? -9 : 0, ceil = Infinity;
     for (const b of near) {
       if (!(p.x + hw > b.x0 && p.x - hw < b.x1 && p.z + hw > b.z0 && p.z - hw < b.z1)) continue;
       if (b.y1 <= p.y + STEP + 1e-4) { if (b.y1 > ground) ground = b.y1; }
@@ -1603,7 +1603,7 @@ class Level {
   /** Ray cast. Returns {t, box} or null. Glass is shot through unless passGlass=false. */
   raycast(ox, oy, oz, dx, dy, dz, max, passGlass = true) {
     let best = max, hit = null;
-    if (dy < 0) { const t = -oy / dy; if (t > 0 && t < best) { best = t; hit = { t, box: null }; } }
+    if (dy < 0) { const t = -oy / dy; if (t > 0 && t < best && !this.holeAt(ox + dx * t, oz + dz * t)) { best = t; hit = { t, box: null }; } }
     let ci = Math.floor(ox / CELL), cj = Math.floor(oz / CELL);
     const sx = dx > 0 ? 1 : -1, sz = dz > 0 ? 1 : -1;
     const tdx = dx !== 0 ? CELL / Math.abs(dx) : Infinity, tdz = dz !== 0 ? CELL / Math.abs(dz) : Infinity;
@@ -1746,7 +1746,7 @@ class World extends Level {
     let f = Math.min(1, Math.max(0, (Math.hypot(i, j) - 14) / 14));
     for (const s of near) { const dx = Math.max(s.i0 - i, 0, i - (s.i0 + s.w - 1)), dz = Math.max(s.j0 - j, 0, j - (s.j0 + s.h - 1)); f = Math.min(f, Math.max(0, (Math.hypot(dx, dz) - 3) / 10)); }
     h *= f; h = Math.round(h * 2) / 2; h = h < 0.5 ? 0 : h;
-    const dg = this.dug.get(kk(i, j)); if (dg && dg.h < h) h = dg.h;
+    const dg = this.dug.get(kk(i, j)); if (dg) h = dg.h;
     return h;
   }
   /** rivers and lakes: open water on flat ground, never inside settlements or the hills. Cached per cell. */
@@ -1862,15 +1862,17 @@ class World extends Level {
   }
   /** what a pickaxe could take from this box: a wall layer of a building, or a boulder */
   mineInfo(bx) {
-    const MAT = { brick: 'brick', plaster: 'brick', concrete: 'stone', rock: 'stone', wood: 'log', metal: 'scrap' };
+    const MAT = { brick: 'brick', plaster: 'brick', concrete: 'stone', rock: 'stone', wood: 'log', metal: 'scrap', ceiling: 'stone', floor: 'stone', tile: 'stone', asphalt: 'stone', woodfloor: 'log' };
     const cx = (bx.x0 + bx.x1) / 2, cz = (bx.z0 + bx.z1) / 2, i = Math.floor(cx / CELL), j = Math.floor(cz / CELL);
     for (const s of this.settlementsNear(i, j, 2)) {
       if (!s.cells || i < s.i0 || j < s.j0 || i >= s.i0 + s.w || j >= s.j0 + s.h) continue;
       const l = s.cells.get(kk(i, j)); if (!l) continue;
       for (let n = 0; n < l.length; n++) {
-        const o = l[n]; if (!o.solid || o.y1 - o.y0 < 0.7 || Math.abs(o.y0 - bx.y0) > 0.02 || Math.abs(o.y1 - bx.y1) > 0.02 || !MAT[o.slot]) continue;
-        const key = 'm' + i + ',' + j + ',' + n; if (this.felled.has(key)) continue;
-        return { key, i, j, mat: MAT[o.slot], x: cx, z: cz, y: (o.y0 + o.y1) / 2 };
+        const o = l[n]; if (!o.solid || o.y1 - o.y0 < 0.2 || !MAT[o.slot]) continue;
+        const base = 'm' + i + ',' + j + ',' + n; if (this.felled.has(base)) continue;
+        if (o.y1 - o.y0 <= 3.4) { if (Math.abs(o.y0 - bx.y0) > 0.02 || Math.abs(o.y1 - bx.y1) > 0.02) continue; return { key: base, i, j, mat: MAT[o.slot], x: cx, z: cz, y: (o.y0 + o.y1) / 2 }; }
+        const pieces = Math.ceil((o.y1 - o.y0) / 3);   // a tall tower wall comes out 3 m at a time
+        for (let q = 0; q < pieces; q++) { const y0 = o.y0 + q * 3, y1 = Math.min(o.y1, y0 + 3); if (Math.abs(y0 - bx.y0) > 0.02 || Math.abs(y1 - bx.y1) > 0.02 || this.felled.has(base + ':' + q)) continue; return { key: base + ':' + q, i, j, mat: MAT[o.slot], x: cx, z: cz, y: (y0 + y1) / 2 }; }
       }
     }
     if (bx.type === 6 && bx.y0 === 0 && bx.x1 - bx.x0 < 3.6 && !this.kindAt(cx, cz)) { const key = 'r' + i + ',' + j; if (!this.felled.has(key)) return { key, i, j, mat: 'stone', x: cx, z: cz, y: bx.y1 * 0.5, rock: 1 }; }
@@ -1886,16 +1888,32 @@ class World extends Level {
     this.dropChunk(id, c); this.ensureChunk(Math.floor(t.i / CH), Math.floor(t.j / CH));
   }
   /** lower one terrain cell by half a metre (punching dirt); the chunk is rebuilt */
-  digCell(i, j) {
-    const h = this.terrainH((i + 0.5) * CELL, (j + 0.5) * CELL); if (h <= 0) return false;
-    this.dug.set(kk(i, j), { i, j, h: Math.max(0, h - 0.5) });
-    const cx = Math.floor(i / CH), cz = Math.floor(j / CH), id = cx + ',' + cz, c = this.chunks.get(id); if (c) { this.dropChunk(id, c); this.ensureChunk(cx, cz); } return true;
+  /** is the ground of this spot dug below the normal ground level? */
+  holeAt(x, z) { const d = this.dug.get(kk(Math.floor(x / CELL), Math.floor(z / CELL))); return !!d && d.h < 0; }
+  /** a building wall or furniture stands on this cell (so the ground under it cannot be dug) */
+  solidLayer(i, j) {
+    for (const s of this.settlementsNear(i, j, 0)) {
+      if (!s.cells || i < s.i0 || j < s.j0 || i >= s.i0 + s.w || j >= s.j0 + s.h) continue; const l = s.cells.get(kk(i, j)); if (!l) continue;
+      for (let n = 0; n < l.length; n++) { const o = l[n], base = 'm' + i + ',' + j + ',' + n; if (o.solid && o.y0 < 1 && o.slot !== 'glass' && !this.felled.has(base) && !this.felled.has(base + ':0')) return true; }
+    }
+    return false;
   }
-  digMany(list) {
-    const ids = new Map();
-    for (const [i, j] of list) { const h = this.terrainH((i + 0.5) * CELL, (j + 0.5) * CELL); if (h <= 0) continue; this.dug.set(kk(i, j), { i, j, h: Math.max(0, h - 0.5) }); const cx = Math.floor(i / CH), cz = Math.floor(j / CH); ids.set(cx + ',' + cz, [cx, cz]); }
+  digOne(i, j) {
+    const x = (i + 0.5) * CELL, z = (j + 0.5) * CELL; if (this.waterAt(x, z)) return false;
+    const h = this.terrainH(x, z); if (h <= -8 || this.solidLayer(i, j)) return false;
+    this.dug.set(kk(i, j), { i, j, h: h - 0.5 }); return true;
+  }
+  rebuildAround(cells) {
+    const ids = new Map(); for (const [i, j] of cells) for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) { const cx = Math.floor((i + di) / CH), cz = Math.floor((j + dj) / CH); ids.set(cx + ',' + cz, [cx, cz]); }
     for (const [id, [cx, cz]] of ids) { const c = this.chunks.get(id); if (c) { this.dropChunk(id, c); this.ensureChunk(cx, cz); } }
   }
+  /** set whole cells to a given height (the tractor blade): raises and lowers; cells with buildings or water are left alone */
+  setCells(list) {
+    const done = []; for (const [i, j, h] of list) { const x = (i + 0.5) * CELL, z = (j + 0.5) * CELL; if (this.waterAt(x, z) || this.solidLayer(i, j)) continue; this.dug.set(kk(i, j), { i, j, h }); done.push([i, j]); }
+    this.rebuildAround(done);
+  }
+  digCell(i, j) { if (!this.digOne(i, j)) return false; this.rebuildAround([[i, j]]); return true; }
+  digMany(list) { const done = []; for (const [i, j] of list) if (this.digOne(i, j)) done.push([i, j]); this.rebuildAround(done); }
   /** shatter the glass pane in cell (i,j); the chunk is rebuilt without it */
   breakGlass(i, j) {
     const k = kk(i, j); if (this.broken.has(k)) return false;
@@ -1938,6 +1956,12 @@ class World extends Level {
     this.mats.set(key, m); this.disposables.push(m); return m;
   }
 
+  /** a see-through copy of a ground texture whose strength comes from the vertex alpha: used to fade one ground type into the next */
+  blendMat(slot) {
+    const key = 'bl|' + slot; let m = this.mats.get(key); if (m) return m;
+    m = new THREE.MeshPhongMaterial({ map: getTexture(slot, 1, 1), vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, specular: 0x0a0a0a, shininess: 4 });
+    this.mats.set(key, m); this.disposables.push(m); return m;
+  }
   /* ---------- chunk generation ---------- */
   genChunk(cx, cz) {
     const g = new THREE.Group(), keys = [], crates = [], i0 = cx * CH, j0 = cz * CH;
@@ -1953,8 +1977,24 @@ class World extends Level {
       if (h > 0) {
         const x = i * CELL, z = j * CELL, bt = this.biomeTint(x, z), des = bt[3] > 0.5, slot = h > 36 ? 'snow' : h > 18 ? 'rock' : des ? 'sand' : vnoise(x / 24, z / 24, this.seed + 5) > 0.72 ? 'dirt' : 'grass', sh = 0.88 + hash(i, j, 3) * 0.2;
         addBox(i, j, cellBox(i, j, 0, h, 10)); emit(slot, 'T', (i + 0.5) * CELL, h / 2, (j + 0.5) * CELL, CELL, h, CELL, slot === 'grass' ? [sh * bt[0], sh * bt[1], sh * bt[2]] : sh);
+      } else if (h < 0) {   // dug-out ground: a floor of earth down in the pit
+        addBox(i, j, cellBox(i, j, -9, h, 10)); emit('dirt', 'T', (i + 0.5) * CELL, (h - 9) / 2, (j + 0.5) * CELL, CELL, h + 9, CELL, 0.8 + hash(i, j, 3) * 0.2);
       }
     }
+    let anyPit = false;
+    if (this.dug.size) {   // walls round every pit, from the rim down to its floor
+      const hA = (i, j) => (i >= i0 && i < i0 + CH && j >= j0 && j < j0 + CH ? H[(j - j0) * CH + (i - i0)] : this.height(i, j, near));
+      for (let b = 0; b < CH; b++) for (let a = 0; a < CH; a++) {
+        const i = i0 + a, j = j0 + b; if (H[b * CH + a] < 0) { anyPit = true; continue; }
+        if (hA(i + 1, j) < 0 || hA(i - 1, j) < 0 || hA(i, j + 1) < 0 || hA(i, j - 1) < 0) { addBox(i, j, cellBox(i, j, -9, 0, 10)); emit('dirt', 'T', (i + 0.5) * CELL, -(9.02) / 2, (j + 0.5) * CELL, CELL, 8.98, CELL, 0.72); }
+      }
+    }
+    const holeGround = () => {
+      if (!anyPit) return this.plane.clone();
+      const pg = new THREE.PlaneGeometry(CH * CELL, CH * CELL, CH, CH).rotateX(-Math.PI / 2);
+      if (pg.index && pg.index.array) { const ia = pg.index.array, keep = []; for (let q = 0; q < CH * CH; q++) { if (H[q] < 0) continue; for (let t = 0; t < 6; t++) keep.push(ia[q * 6 + t]); } pg.setIndex(keep); }
+      return pg;
+    };
     // settlement cells
     const sCells = [];
     for (const s of near) { if (s.i0 + s.w <= i0 || s.i0 >= i0 + CH || s.j0 + s.h <= j0 || s.j0 >= j0 + CH) continue; this.buildSettlement(s); sCells.push(s); }
@@ -1966,8 +2006,13 @@ class World extends Level {
         for (let ln = 0; ln < l.length; ln++) {
           const o = l[ln]; if (this.felled.size && this.felled.has('m' + i + ',' + j + ',' + ln)) continue;   // mined out
           if (o.slot === 'glass' && this.broken.has(kk(i, j))) continue;   // shattered window
-          if (o.solid) addBox(i, j, cellBox(i, j, o.y0, o.y1, o.type));
-          emit(o.slot, Math.max(1, Math.round((o.y1 - o.y0) / CELL)), (i + 0.5) * CELL, (o.y0 + o.y1) / 2, (j + 0.5) * CELL, CELL, o.y1 - o.y0, CELL, o.shade || 1);
+          if (o.type === 12 && H[(j - j0) * CH + (i - i0)] < 0) continue;   // floor tiles over a dug-out spot
+          const base = 'm' + i + ',' + j + ',' + ln, tall = o.solid && o.y1 - o.y0 > 3.4 && ['brick', 'plaster', 'concrete', 'rock', 'wood', 'metal'].includes(o.slot), pieces = tall ? Math.ceil((o.y1 - o.y0) / 3) : 1;
+          for (let q = 0; q < pieces; q++) {
+            const y0 = tall ? o.y0 + q * 3 : o.y0, y1 = tall ? Math.min(o.y1, y0 + 3) : o.y1; if (tall && this.felled.has(base + ':' + q)) continue;
+            if (o.solid) addBox(i, j, cellBox(i, j, y0, y1, o.type));
+            emit(o.slot, Math.max(1, Math.round((y1 - y0) / CELL)), (i + 0.5) * CELL, (y0 + y1) / 2, (j + 0.5) * CELL, CELL, y1 - y0, CELL, o.shade || 1);
+          }
         }
       }
       for (const c of s.crates) if (c.i >= i0 && c.i < i0 + CH && c.j >= j0 && c.j < j0 + CH) this.addCrate(g, crates, (c.i + 0.5) * CELL, (c.j + 0.5) * CELL, c.w, c.kind);
@@ -1977,7 +2022,7 @@ class World extends Level {
     // vegetation + boulders
     for (let b = 0; b < CH; b++) for (let a = 0; a < CH; a++) {
       const i = i0 + a, j = j0 + b, h = H[b * CH + a], x = i * CELL, z = j * CELL;
-      if (Math.hypot(i, j) < 9 || inSet(i, j) || h > 24 || this.waterAt(x + 1, z + 1)) continue;
+      if (Math.hypot(i, j) < 9 || inSet(i, j) || h > 24 || h < 0 || this.waterAt(x + 1, z + 1)) continue;
       const f = fbm(x / 140 + 3, z / 140 - 9, this.seed + 3, 2), mtn = this.mountainMask(x, z);
       const bio = this.biomeAt(x, z), dens = (f > 0.56 ? 0.2 : f > 0.46 ? 0.035 : 0.006) * (bio === 'forest' ? 2.2 : bio === 'plains' ? 0.5 : 0.12), r = hash(i, j, this.seed + 21);
       if (bio === 'desert' && h < 1 && r > 0.985) { cacti.push([x + 1, z + 1, 0.8 + hash(i, j, 24) * 0.9]); continue; }
@@ -2004,11 +2049,38 @@ class World extends Level {
     }
     { const fl = []; for (const s of sCells) for (const f of s.fires || []) if (f.i >= i0 && f.i < i0 + CH && f.j >= j0 && f.j < j0 + CH) fl.push({ x: (f.i + 0.5) * CELL, z: (f.j + 0.5) * CELL, y: this.surfaceY((f.i + 0.5) * CELL, (f.j + 0.5) * CELL) + (f.up || 0), k: f.k }); if (fl.length) this.fireSites.set(cx + ',' + cz, fl); }
     // flat chunk ground (the base layer under everything)
-    const gx0 = cx * CH * CELL, gz0 = cz * CH * CELL, gg = this.plane.clone(), pa = gg.attributes.position, cc = new Float32Array(pa.count * 3);
+    const gx0 = cx * CH * CELL, gz0 = cz * CH * CELL, gg = holeGround(), pa = gg.attributes.position, cc = new Float32Array(pa.count * 3);
     for (let v = 0; v < pa.count; v++) { const t = this.biomeTint(gx0 + (pa.getX(v) + CH * CELL / 2), gz0 + (pa.getZ(v) + CH * CELL / 2)); cc[v * 3] = t[0]; cc[v * 3 + 1] = t[1]; cc[v * 3 + 2] = t[2]; }
     gg.setAttribute('color', new THREE.BufferAttribute(cc, 3));
     if (!this.groundMat) { this.groundMat = new THREE.MeshLambertMaterial({ vertexColors: true, map: getTexture('grass', 4, 4) }); this.disposables.push(this.groundMat); }
     const gp = new THREE.Mesh(gg, this.groundMat); gp.position.set((cx + 0.5) * CH * CELL, 0, (cz + 0.5) * CH * CELL); gp.receiveShadow = false; g.add(gp); gp.userData.own = gg;
+    if (!globalThis.__apxUltra) {   // crossfade: every cell borrows a little of the next ground type along its edge
+      const hAt = (i, j) => (i >= i0 && i < i0 + CH && j >= j0 && j < j0 + CH ? H[(j - j0) * CH + (i - i0)] : this.height(i, j, near));
+      const slotAt = (i, j, h) => { const x = i * CELL, z = j * CELL, bt = this.biomeTint(x, z); return h > 36 ? 'snow' : h > 18 ? 'rock' : bt[3] > 0.5 ? 'sand' : vnoise(x / 24, z / 24, this.seed + 5) > 0.72 ? 'dirt' : 'grass'; };
+      const colAt = (i, j, sl) => { const bt = this.biomeTint(i * CELL, j * CELL), sh = 0.88 + hash(i, j, 3) * 0.2; return sl === 'grass' ? [sh * bt[0], sh * bt[1], sh * bt[2]] : [sh, sh, sh]; };
+      const bl = new Map(), DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      const quad = (sl, i, j, y, di, dj, aE, c) => {
+        let o = bl.get(sl); if (!o) bl.set(sl, o = { p: [], n: [], u: [], c: [] });
+        const x = i * CELL, z = j * CELL, X = x + CELL, Z = z + CELL;
+        for (const [vx, vz] of [[x, z], [x, Z], [X, z], [X, z], [x, Z], [X, Z]]) {
+          const t = di === 1 ? (vx - x) / CELL : di === -1 ? (X - vx) / CELL : dj === 1 ? (vz - z) / CELL : (Z - vz) / CELL;
+          o.p.push(vx, y, vz); o.n.push(0, 1, 0); o.u.push((vx - x) / CELL, 1 - (vz - z) / CELL); o.c.push(c[0], c[1], c[2], aE * t);
+        }
+      };
+      for (let b = 0; b < CH; b++) for (let a = 0; a < CH; a++) {
+        const i = i0 + a, j = j0 + b, h = H[b * CH + a]; if (h <= 0 || inSet(i, j)) continue;
+        const mine = slotAt(i, j, h);
+        for (const [di, dj] of DIRS) {
+          const ni = i + di, nj = j + dj, nh = hAt(ni, nj);
+          if (nh > 0) { if (Math.abs(nh - h) > 0.3 || inSet(ni, nj)) continue; const ns = slotAt(ni, nj, nh); if (ns !== mine) quad(ns, i, j, h + 0.012, di, dj, 0.5, colAt(ni, nj, ns)); }
+          else if (mine !== 'sand' && h < 2 && this.waterAt((ni + 0.5) * CELL, (nj + 0.5) * CELL)) quad('sand', i, j, h + 0.012, di, dj, 0.75, [0.8, 0.76, 0.62]);
+        }
+      }
+      for (const [sl, o] of bl) {
+        const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(o.p), 3)); geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(o.n), 3)); geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(o.u), 2)); geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(o.c), 4));
+        const bm = new THREE.Mesh(geo, this.blendMat(sl)); bm.userData.own = geo; bm.userData.blend = true; bm.renderOrder = 1; g.add(bm);
+      }
+    }
     // old camps: tents, a dead fire, guns and healing packs
     const cp = this.campAt(cx, cz);
     if (cp && !inSet(cp.i, cp.j)) {
@@ -5461,7 +5533,7 @@ function updateCamera(dt) {
   G.shake = Math.max(0, G.shake - dt * 0.1);
   let px, py, pz, pitch, yaw;
   if (me.alive) {
-    px = me.x; py = G.drive ? G.drive.y + 1.28 : eyeHeight(me) - ws.landDip - (me.swimDip || 0) * 0.95; pz = me.z; pitch = me.pitch + ws.punchP; yaw = me.yaw + ws.punchY;
+    px = me.x; py = G.drive ? G.drive.y + (G.drive.tractor ? 2.2 : 1.28) : eyeHeight(me) - ws.landDip - (me.swimDip || 0) * 0.95; pz = me.z; pitch = me.pitch + ws.punchP; yaw = me.yaw + ws.punchY;
     const kp = koPose(me), la = Math.abs(limpOf(me)); let roll = 0;
     if (kp) { py -= kp.dip; roll = kp.roll; pitch += kp.pit; }
     else if (la > 0.05 && me.spd > 0.5) { const ph = me.limpPh || 0; py -= la * 0.065 * (0.5 + 0.5 * Math.sin(ph)); roll = la * 0.03 * Math.sin(ph * 0.5) * (limpOf(me) > 0 ? 1 : -1); pitch += la * 0.012 * Math.sin(ph); }
@@ -6648,7 +6720,8 @@ function demoStep(dt) {
 /* ================================================================== */
 /* Items, the left hand (F), armour, tents, campfires, drops (Q), E     */
 /* ================================================================== */
-const IK_X = {};
+const SC_KINDS = [['w', 'Zombie', 0x5a8a3a], ['r', 'Runner', 0xd8a020], ['s', 'Shambler', 0x7a5a4a], ['v', 'Crawler', 0x555a60], ['j', 'Jumper', 0xc43c8a], ['c', 'Climber', 0xe8d020], ['f', 'Faller', 0x3a6ac8], ['M', 'Mutant boss', 0xa02020], ['t', 'Survivor teammate', 0x2ab4e8], ['h', 'Survivor', 0xe8e8e8]];
+const IK_X = {}; for (const [c, n] of SC_KINDS) IK_X['sc_' + c] = { t: 0.3, name: 'Spawncube: ' + n };
 /** 25 things zombies can drop: [name, use time, parts[w,h,d,colour,x,y,z], use(me) | null (keepsake: carry only)] */
 const heal = (n, msg) => (me) => { healMe(n); showMsg(msg + '  +' + n + ' HP', 1500); };
 const coinGain = (lo, hi, msg) => () => { const n = lo + Math.floor(Math.random() * (hi - lo + 1)); save.coins += n; saveSave(); updateCoinUI(); uiSound('coin', { vol: 0.7 }); showMsg(msg + '  +' + n + ' coins', 1600); };
@@ -6695,6 +6768,7 @@ const ibox = (w, h, d, c, x = 0, y = 0, z = 0, ry = 0) => { const m = new THREE.
 function makeItemMesh(k, w) {
   const g = new THREE.Group();
   if (isPart(k)) partMesh(g, k.slice(2));
+  else if (k.startsWith('sc_')) { const c = SC_KINDS.find((q) => q[0] === k.slice(3)); g.add(ibox(0.26, 0.26, 0.26, c ? c[2] : 0x888888), ibox(0.285, 0.05, 0.285, 0x15181c, 0, 0, 0), ibox(0.1, 0.1, 0.1, 0xffffff, 0, 0.16, 0)); }
   else if (k === 'seed') { g.add(ibox(0.2, 0.2, 0.13, 0xb59a62), ibox(0.12, 0.06, 0.08, 0x8a7344, 0, 0.12, 0), ibox(0.09, 0.09, 0.135, 0x4fae3a)); }
   else if (k === 'tseed') { for (const q of [[-0.07, 0, 0], [0.07, 0.02, 0.03], [0, 0.09, -0.02]]) g.add(ibox(0.1, 0.13, 0.1, 0x7a5028, q[0], q[1], q[2]), ibox(0.11, 0.04, 0.11, 0x3d2a14, q[0], q[1] + 0.07, q[2])); }
   else if (CROPS[k]) { cropVeg(g, k, 0, 0, 0, 1.3); }
@@ -6771,6 +6845,11 @@ function placeStruct(k, x, z, ry, from) {
 function useHeld() {
   const me = G.me, h = me.held; if (!h) return; tutDo('use');
   const sy = Math.sin(me.yaw), cy = Math.cos(me.yaw);
+  if (h.k.startsWith('sc_')) {
+    if (!G.cr) return; if (!isAuth()) { showMsg('Only the host can spawn things', 1500); return; }
+    const f = aimBasis(me).f, ey = eyeHeight(me), hit = G.level.raycast(me.x, ey, me.z, f[0], f[1], f[2], 30, true), t = hit ? hit.t : 5, x = me.x + f[0] * t, z = me.z + f[2] * t, y = (hit ? ey + f[1] * t : G.level.surfaceY(x, z)) + 0.2;
+    crSpawnAt(h.k.slice(3), x, y, z); G.hand.useT = 0; return;
+  }
   if (h.k === 'seed' || h.k === 'tseed') { plantHeld(me, h); return; }
   if (CROPS[h.k]) { eatCrop(me, h); return; }
   if (h.k === 'whistle') { useWhistle(me); return; }
@@ -7199,10 +7278,18 @@ function makeCarMesh(jeep, col) {
   if (jeep) g.add(ibox(0.14, 0.9, 0.14, 0x222222, 0, 1.4, -1.2), ibox(0.18, 0.18, 1.2, 0x2a2a2a, 0, 2.0, -0.7));
   g.rotation.y = Math.PI; const o = new THREE.Group(); o.add(g); return o;   // the model is built facing +z; the car drives toward -z
 }
+function makeTractorMesh() {
+  const g = new THREE.Group(), body = 0x2f8a3a, dark = 0x1d1f22, yel = 0xe3b21e;
+  g.add(ibox(1.7, 0.9, 3.0, body, 0, 1.05, 0.5), ibox(1.3, 0.8, 1.2, body, 0, 1.45, 1.7), ibox(1.8, 1.7, 1.5, 0x25702f, 0, 1.75, -0.9), ibox(1.55, 0.7, 1.3, 0x1a2a38, 0, 2.05, -0.9), ibox(1.95, 0.1, 1.7, 0x1d5a26, 0, 2.65, -0.9), ibox(0.16, 1.0, 0.16, dark, 0.5, 2.3, 1.95), ibox(1.5, 0.1, 0.3, yel, 0, 1.0, 2.2));
+  for (const [x, z, r, w] of [[-1.15, -1.0, 0.95, 0.5], [1.15, -1.0, 0.95, 0.5], [-0.95, 1.9, 0.55, 0.3], [0.95, 1.9, 0.55, 0.3]]) { const wh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, w, 14), imat(0x151515)); wh.rotation.z = Math.PI / 2; wh.position.set(x, r, z); g.add(wh); const hub = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.45, r * 0.45, w + 0.04, 10), imat(yel)); hub.rotation.z = Math.PI / 2; hub.position.set(x, r, z); g.add(hub); }
+  g.add(ibox(0.3, 0.14, 0.05, 0xffeeaa, -0.5, 1.5, 2.33), ibox(0.3, 0.14, 0.05, 0xffeeaa, 0.5, 1.5, 2.33), ibox(0.3, 0.12, 0.05, 0xcc2222, -0.6, 1.2, -1.66), ibox(0.3, 0.12, 0.05, 0xcc2222, 0.6, 1.2, -1.66));
+  const blade = new THREE.Group(); blade.add(ibox(5.0, 0.95, 0.18, yel, 0, 0.55, 3.35), ibox(0.16, 0.16, 1.3, dark, -1.3, 0.75, 2.8), ibox(0.16, 0.16, 1.3, dark, 1.3, 0.75, 2.8), ibox(5.0, 0.12, 0.3, 0x8a8f96, 0, 0.1, 3.4)); g.add(blade);
+  g.rotation.y = Math.PI; const o = new THREE.Group(); o.add(g); o.userData.blade = blade; return o;
+}
 function addCar(id, x, y, z, yaw, jeep, col) {
   if (G.cars.has(id)) return G.cars.get(id);
-  const mesh = makeCarMesh(jeep, col || 0x8a3b2e); scene.add(mesh);
-  const c = { id, x, y, z, yaw, v: 0, jeep: !!jeep, col: col || 0x8a3b2e, drv: null, mesh, bx: { x, y, z, v: { x: 0, y: 0, z: 0 } }, tx: x, ty: y, tz: z, tyaw: yaw };
+  const mesh = jeep === 2 ? makeTractorMesh() : makeCarMesh(jeep, col || 0x8a3b2e); scene.add(mesh);
+  const c = { id, x, y, z, yaw, v: 0, jeep: jeep === true || jeep === 1, tractor: jeep === 2, blade: false, lvl: 0, col: col || 0x8a3b2e, drv: null, mesh, bx: { x, y, z, v: { x: 0, y: 0, z: 0 } }, tx: x, ty: y, tz: z, tyaw: yaw };
   mesh.position.set(x, y, z); mesh.rotation.y = yaw; G.cars.set(id, c); return c;
 }
 function spawnCar(x, z, jeep, yaw) { if (!isAuth()) return null; const cols = [0x8a3b2e, 0x2f4f7a, 0xb0b0a8, 0x3b3b3b, 0x7a6a2a, 0x2f6a4a]; return addCar('c' + (myId || 'h') + '_' + carSeq++, x, G.level.surfaceY(x, z), z, yaw != null ? yaw : Math.random() * 6.28, jeep, cols[Math.floor(Math.random() * cols.length)]); }
@@ -7215,29 +7302,44 @@ function enterCar(c) {
 function seatMe(c) {
   const me = G.me; sound.play('ignition', { vol: 0.8 }); G.drive = c; c.v = 0; c.st = 0; c.lyaw = c.yaw; me.yaw = c.yaw; me.pitch = 0; me.held = null; G.hand.f = false; me.crouching = false;
   if (c.jeep) { G.jeepBackup = { cur: me.cur, had: me.owned ? me.owned.has(19) : false, inv: { ...me.inv[19] } }; if (me.owned) me.owned.add(19); me.inv[19].mag = WEAPONS[19].mag; me.inv[19].res = 9999; selectWeapon(19); buildInventoryHUD(); }
-  showMsg(c.jeep ? 'Driving army jeep — click to fire the mounted gun, G to exit' : 'Driving — W gas, S brake/reverse, A/D steer, Space handbrake, mouse to look, G to exit', 3000);
+  if (c.tractor) { c.blade = false; showMsg('TRACTOR \u2014 click to lower the blade (it levels the ground to the height you are on). G to get out', 4200); } else showMsg(c.jeep ? 'Driving army jeep — click to fire the mounted gun, G to exit' : 'Driving — W gas, S brake/reverse, A/D steer, Space handbrake, mouse to look, G to exit', 3000);
 }
 function exitCar(fromNet) {
   const me = G.me, c = G.drive; if (!c) return;
-  const sx = Math.cos(c.yaw) * 2.3, sz = -Math.sin(c.yaw) * 2.3; me.x = c.x - sx; me.z = c.z - sz; me.y = G.level.surfaceY(me.x, me.z); me.v.x = me.v.y = me.v.z = 0;
+  const sx = Math.cos(c.yaw) * (c.tractor ? 3.2 : 2.3), sz = -Math.sin(c.yaw) * (c.tractor ? 3.2 : 2.3); me.x = c.x - sx; me.z = c.z - sz; me.y = G.level.surfaceY(me.x, me.z); me.v.x = me.v.y = me.v.z = 0;
   if (c.jeep && G.jeepBackup) { const b = G.jeepBackup; if (me.owned && !b.had) me.owned.delete(19); Object.assign(me.inv[19], b.inv); selectWeapon(me.owned && me.owned.has(b.cur) ? b.cur : 0); buildInventoryHUD(); G.jeepBackup = null; }
-  c.drv = null; G.drive = null; if (isAuth()) { /* free */ } else if (hostId) P2P.send({ t: 'cex', id: c.id }, hostId);
+  c.blade = false; c.drv = null; G.drive = null; if (isAuth()) { /* free */ } else if (hostId) P2P.send({ t: 'cex', id: c.id }, hostId);
 }
 function driveStep(dt) {
   const me = G.me, c = G.drive, L = G.level; if (!c || !me.alive) { if (c) exitCar(); return; }
   const gas = (kd('fwd') ? 1 : 0) - (kd('back') ? 1 : 0), steer = (kd('left') ? 1 : 0) - (kd('right') ? 1 : 0), hb = kd('jump');
-  const top = c.jeep ? 20 : 24; if (gas > 0) c.v += (top - c.v) * Math.min(1, dt * 0.7); else if (gas < 0) c.v += (c.v > 0.5 ? -16 : -4) * dt; else c.v *= Math.exp(-dt * 0.5);
+  if (c.tractor && trigger) { c.blade = !c.blade; if (c.blade) { c.lvl = Math.round(L.terrainH(c.x, c.z) * 2) / 2; showMsg('Blade DOWN \u2014 levelling to ' + c.lvl.toFixed(1) + ' m. Click to raise it', 2400); } else showMsg('Blade up', 900); sound.play('land', { vol: 0.5 }); }
+  const top = c.tractor ? 11 : c.jeep ? 20 : 24; if (gas > 0) c.v += (top - c.v) * Math.min(1, dt * 0.7); else if (gas < 0) c.v += (c.v > 0.5 ? -16 : -4) * dt; else c.v *= Math.exp(-dt * 0.5);
   if (hb) c.v *= Math.exp(-dt * 2.5); c.v = clamp(c.v, -7, top);
   c.st = (c.st || 0) + (steer - (c.st || 0)) * Math.min(1, dt * 7);
   c.yaw += steer * dt * clamp(c.v / 6, -1, 1) * 1.2 * (hb ? 1.5 : 1); if (c.lyaw != null) me.yaw += c.yaw - c.lyaw; c.lyaw = c.yaw;
   const b = c.bx, fx_ = -Math.sin(c.yaw), fz_ = -Math.cos(c.yaw), px = c.x, pz = c.z; b.x = c.x; b.y = c.y; b.z = c.z; b.v.x = fx_ * c.v; b.v.z = fz_ * c.v; b.v.y = (b.v.y || 0) - GRAV * dt;
   if (Math.abs(c.v) > 4.5) { const tr = L.treeNear(c.x + fx_ * 2.0 * Math.sign(c.v), c.z + fz_ * 2.0 * Math.sign(c.v), 1.5); if (tr) { felTree(tr, fx_ * Math.sign(c.v), fz_ * Math.sign(c.v)); c.v *= 0.55; G.shake = Math.max(G.shake, 0.05); showMsg('', 1); } }
   if (Math.abs(c.v) > 2.5 && L.cactusNear) { const sg = Math.sign(c.v), ca = L.cactusNear(c.x + fx_ * 2.1 * sg, c.z + fz_ * 2.1 * sg, 1.7); if (ca) { smashCactus(ca); c.v *= 0.9; G.shake = Math.max(G.shake, 0.04); } }
-  L.moveBody(b, b.v, dt, 1.25, 1.3); c.wet = L.waterAt(b.x, b.z); if (c.wet) { c.v *= Math.exp(-dt * 1.3); if (c.v > 9) c.v = 9; } c.x = b.x; c.y = b.y; c.z = b.z;
+  L.moveBody(b, b.v, dt, c.tractor ? 1.5 : 1.25, c.tractor ? 2.2 : 1.3); c.wet = L.waterAt(b.x, b.z); if (c.wet) { c.v *= Math.exp(-dt * 1.3); if (c.v > 9) c.v = 9; } c.x = b.x; c.y = b.y; c.z = b.z;
+  if (c.tractor && c.blade && c.v > 0.4) tractorBlade(c, fx_, fz_, dt);
   const moved = Math.hypot(c.x - px, c.z - pz) / Math.max(dt, 1e-3); if (Math.abs(c.v) > 3 && moved < Math.abs(c.v) * 0.45) { sound.play(Math.abs(c.v) > 8 ? 'car_crash' : 'land', { vol: 0.85 }); c.v *= -0.25; G.shake = Math.max(G.shake, 0.03); }
   if (c.wet && !c.wasWet && Math.abs(c.v) > 3) sound.play('splash', { pos: { x: c.x, z: c.z }, vol: 0.9 }); c.wasWet = c.wet;
   me.x = c.x + Math.cos(c.yaw) * -0.45 - fx_ * 0.1; me.z = c.z - Math.sin(c.yaw) * -0.45 - fz_ * 0.1; me.y = c.y + 0.55; me.spd = Math.abs(c.v); me.v.x = me.v.y = me.v.z = 0; me.onGround = true; me.air = false;
   if (Math.abs(c.v) > 4 && isAuth()) for (const z of G.actors.values()) { if (!z.alive || z === me || z.local || (!z.zmb && !G.pvp)) continue; if (Math.hypot(z.x - (c.x + fx_ * 2), z.z - (c.z + fz_ * 2)) < 1.7 && Math.abs(z.y - c.y) < 2) damageActor(z, me, 25 + Math.abs(c.v) * 5, 0, false, [fx_, 0.3, fz_], [z.x, z.y + 1, z.z], { x: c.x, z: c.z }); }
+}
+/** the blade: every ground cell in front of the tractor is set to the height you lowered it at; flushed in batches so the ground rebuilds smoothly */
+function tractorBlade(c, fx_, fz_, dt) {
+  const L = G.level, bx = c.x + fx_ * 3.4, bz = c.z + fz_ * 3.4, lx = -fz_, lz = fx_, seen = c.tfSeen || (c.tfSeen = new Set()), pend = c.tfPend || (c.tfPend = []);
+  for (let t = -2.6; t <= 2.6; t += 1.1) {
+    const x = bx + lx * t, z = bz + lz * t, i = Math.floor(x / CELL), j = Math.floor(z / CELL), key = i + ',' + j + ':' + c.lvl; if (seen.has(key)) continue; seen.add(key);
+    const cx = (i + 0.5) * CELL, cz = (j + 0.5) * CELL; if (L.waterAt(cx, cz) || L.kindAt(cx, cz) || L.terrainH(cx, cz) === c.lvl || G.builds.some((q) => Math.abs(q.x - cx) < 2.6 && Math.abs(q.z - cz) < 2.6)) continue;
+    pend.push([i, j, c.lvl]);
+  }
+  if (seen.size > 600) seen.clear();
+  c.tfT = (c.tfT || 0) - dt; if (c.tfT > 0 || !pend.length) return; c.tfT = 0.3;
+  const list = pend.splice(0, 120); L.setCells(list); sound.play('imp_concrete', { pos: { x: c.x, z: c.z }, vol: 0.4 }); G.shake = Math.max(G.shake, 0.02);
+  if (G.mp) { const m = { t: 'tf', c: list }; if (G.role === 'host') P2P.send(m); else if (hostId) P2P.send(m, hostId); }
 }
 function carEngine(c, dt) {
   const mine = G.drive === c, on = mine || !!c.drv, me = G.me;
@@ -7256,6 +7358,7 @@ function carsTick(dt) {
   for (const c of G.cars.values()) {
     if (!(G.drive === c)) { if (isAuth() && !c.drv) { c.v *= Math.exp(-dt * 2); } else if (c.drv !== myId) { const k = Math.min(1, dt * 10); c.x += (c.tx - c.x) * k; c.y += (c.ty - c.y) * k; c.z += (c.tz - c.z) * k; let dy = c.tyaw - c.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); c.yaw += dy * k; } }
     c.mesh.position.set(c.x, c.y, c.z); c.mesh.rotation.y = c.yaw;
+    if (c.tractor && c.mesh.userData.blade) c.mesh.userData.blade.position.y = (G.drive === c ? c.blade : c.drv != null) ? 0 : 0.85;
     carEngine(c, dt);
   }
   if (!isAuth()) return;
@@ -7265,15 +7368,15 @@ function carsTick(dt) {
     if (done.has(p.id) || (p.kind !== 'town' && p.kind !== 'base' && p.kind !== 'city' && p.kind !== 'hospital' && p.kind !== 'gas')) continue;
     if (!L.chunks.has(Math.floor((p.x0 + p.x1) / 2 / 32) + ',' + Math.floor((p.z0 + p.z1) / 2 / 32))) continue;
     done.add(p.id); const q = Math.abs(Math.sin(p.x0 * 12.9 + p.z0 * 78.2)), n = p.kind === 'base' ? 1 + (q > 0.5 ? 1 : 0) : p.kind === 'city' ? 1 + Math.floor(q * 2) : 1 + Math.floor(q * 2.2);
-    for (let k = 0; k < n; k++) for (let t = 0; t < 12; t++) { const x = p.x0 + 6 + Math.random() * (p.x1 - p.x0 - 12), z = p.z0 + 6 + Math.random() * (p.z1 - p.z0 - 12); if (L.isFree(x, z) && L.isFree(x + 2, z) && L.isFree(x - 2, z) && L.isFree(x, z + 3) && L.isFree(x, z - 3)) { spawnCar(x, z, p.kind === 'base'); break; } }
+    for (let k = 0; k < n; k++) for (let t = 0; t < 12; t++) { const x = p.x0 + 6 + Math.random() * (p.x1 - p.x0 - 12), z = p.z0 + 6 + Math.random() * (p.z1 - p.z0 - 12); if (L.isFree(x, z) && L.isFree(x + 2, z) && L.isFree(x - 2, z) && L.isFree(x, z + 3) && L.isFree(x, z - 3)) { spawnCar(x, z, p.kind === 'base' ? true : (p.kind === 'town' || p.kind === 'city') && Math.random() < 0.06 ? 2 : false); break; } }
   }
   for (const [id, c] of [...G.cars]) if (!c.drv && !hs.some((h) => Math.hypot(h.x - c.x, h.z - c.z) < 300)) { scene.remove(c.mesh); G.cars.delete(id); }
 }
-function carSnap() { return [...G.cars.values()].map((c) => [c.id, +c.x.toFixed(2), +c.y.toFixed(2), +c.z.toFixed(2), +c.yaw.toFixed(3), c.jeep ? 1 : 0, c.col, c.drv == null ? '' : c.drv]); }
+function carSnap() { return [...G.cars.values()].map((c) => [c.id, +c.x.toFixed(2), +c.y.toFixed(2), +c.z.toFixed(2), +c.yaw.toFixed(3), c.tractor ? 2 : c.jeep ? 1 : 0, c.col, c.drv == null ? '' : c.drv]); }
 function applyCarSnap(list) {
   const seen = new Set();
   for (const [id, x, y, z, yw, jeep, col, drv] of list) {
-    seen.add(id); let c = G.cars.get(id); if (!c) c = addCar(id, x, y, z, yw, !!jeep, col);
+    seen.add(id); let c = G.cars.get(id); if (!c) c = addCar(id, x, y, z, yw, jeep === 2 ? 2 : !!jeep, col);
     if (G.drive === c) { continue; } c.tx = x; c.ty = y; c.tz = z; c.tyaw = yw; c.drv = drv === '' ? null : drv;
     if (G.drive !== c && c.drv === myId) { /* host says we drive */ if (!G.drive) seatMe(c); }
   }
@@ -7370,9 +7473,11 @@ function chopTree(me, t, n) {
 let digHits = new Map();
 function punchGround(me) {
   const L = G.level, b = aimBasis(me), ey = eyeHeight(me), hit = L.raycast(me.x, ey, me.z, b.f[0], b.f[1], b.f[2], 3.4, true);
-  if (!hit || !hit.box) { if (hit) showMsg('Flat ground', 700); return; }
-  const bx = hit.box, i = Math.round(bx.x0 / CELL), j = Math.round(bx.z0 / CELL);
-  if (Math.abs(bx.x1 - bx.x0 - CELL) > 0.01 || bx.y0 !== 0 || Math.abs(L.terrainH((i + 0.5) * CELL, (j + 0.5) * CELL) - bx.y1) > 0.01 || L.kindAt((i + 0.5) * CELL, (j + 0.5) * CELL)) return;
+  if (!hit) return;
+  let i, j;
+  if (!hit.box) { i = Math.floor((me.x + b.f[0] * hit.t) / CELL); j = Math.floor((me.z + b.f[2] * hit.t) / CELL); if (L.waterAt((i + 0.5) * CELL, (j + 0.5) * CELL)) return; }
+  else { const bx = hit.box; i = Math.round(bx.x0 / CELL); j = Math.round(bx.z0 / CELL); if (Math.abs(bx.x1 - bx.x0 - CELL) > 0.01 || (bx.y0 !== 0 && bx.y0 !== -9) || Math.abs(L.terrainH((i + 0.5) * CELL, (j + 0.5) * CELL) - bx.y1) > 0.01) return; }
+  if (L.terrainH((i + 0.5) * CELL, (j + 0.5) * CELL) <= -8) { showMsg('Bedrock \u2014 you cannot dig deeper', 900); return; }
   const k = i + ',' + j, n = (digHits.get(k) || 0) + 1; sound.play('knife_hit', { vol: 0.6 });
   if (n >= (me.cur === 43 ? 1 : 3)) { digHits.delete(k); digCellNet(i, j, true); } else digHits.set(k, n);   // the pickaxe clears grass, dirt and sand in one swing
 }
@@ -7618,6 +7723,7 @@ function spendBuild(me, gh) {
 }
 function netBuild(m, from) {
   switch (m.t) {
+    case 'tf': if (G.level && Array.isArray(m.c) && (G.role === 'host' || from === hostId)) { const list = m.c.slice(0, 120).filter((q) => Array.isArray(q) && q.length === 3 && q.every(Number.isFinite) && Math.abs(q[0]) < 5000 && Math.abs(q[1]) < 5000 && q[2] >= -8 && q[2] <= 70).map((q) => [Math.round(q[0]), Math.round(q[1]), Math.round(q[2] * 2) / 2]); G.level.setCells(list); if (G.role === 'host') P2P.send({ t: 'tf', c: list }); } break;
     case 'dg': if (G.level) { digCellNet(m.i, m.j, false); if (G.role === 'host') P2P.send(m); } break;
     case 'mn': { const L = G.level; if (L && !L.felled.has(m.k)) { mineBreak({ key: m.k, i: m.i, j: m.j, x: (m.i + 0.5) * CELL, y: 1.2, z: (m.j + 0.5) * CELL }, false); } if (G.role === 'host') P2P.send(m); break; }
     case 'rk': { if (m.by === myId || (G.role === 'host' && from === myId)) break; if (G.role === 'host') { m.by = from; P2P.send(m); } spawnRocket(getActor(m.by || from), m.o[0], m.o[1], m.o[2], m.d[0], m.d[1], m.d[2], m.i, true); break; }
@@ -11030,6 +11136,12 @@ labEl.addEventListener('click', (e) => { const b = e.target.closest('[data-lab]'
 /* CREATIVE MODE: fly, unlimited items, spawn bots; ULTRA PERFORMANCE  */
 /* ================================================================== */
 const CR_MATS = ['log', 'brick', 'stone', 'scrap'];
+function crSpawnAt(code, x, y, z) {
+  if (code === 'f') spawnFaller(x, y + 14, z);
+  else if (code === 'M') { if (!spawnBoss(x, z)) showMsg('A mutant is already around', 1500); }
+  else if (code === 't' || code === 'h') spawnSurvivor({ x, z, y, follow: code === 't', job: 'wander' });
+  else spawnZombie({ x, y, z }, { kind: code });
+}
 function creativeTick() {
   const me = G.me; if (!G.cr || !me || !me.alive) return;
   G.hurtOff = 1; me.hp = Math.max(me.hp, 100); me.owned = null;
@@ -11059,11 +11171,12 @@ const CreativeUI = {
   close() { crEl.style.display = 'none'; },
   render() {
     if (G.gui !== 'cr') return; guiEl.style.display = 'none'; crEl.style.display = 'flex';
-    const items = Object.keys(IK).filter((k) => !isPart(k) && !CR_MATS.includes(k)).sort();
+    const items = Object.keys(IK).filter((k) => !isPart(k) && !CR_MATS.includes(k) && !k.startsWith('sc_')).sort();
     crEl.innerHTML = `<div id="crBox"><h3>CREATIVE — Y to close</h3>
-<div><button data-cr="day">Day</button><button data-cr="night">Night</button><button data-cr="heal">Full health</button><button data-cr="clear">Remove all zombies</button><button data-cr="nobots">Remove all robots</button><button data-cr="fly">Toggle flying</button><button data-cr="builder">BUILD ANY ROBOT (free)</button></div>
+<div><button data-cr="day">Day</button><button data-cr="night">Night</button><button data-cr="heal">Full health</button><button data-cr="clear">Remove all zombies</button><button data-cr="nobots">Remove all robots</button><button data-cr="tractor">Tractor</button><button data-cr="car">Car</button><button data-cr="fly">Toggle flying</button><button data-cr="builder">BUILD ANY ROBOT (free)</button></div>
 <h4>SPAWN IN FRONT OF YOU</h4><div>${CR_SPAWN.map((s, i) => `<button data-cr="sp" data-v="${i}">${s[0]}</button>`).join('')}</div>
 <h4>SKY AND EVENTS (host)</h4><div><button data-cr="ufo">Call a UFO</button><button data-cr="noufo">Send UFO away</button><button data-cr="moon">Blood moon</button><button data-cr="red">Supply plane</button></div>
+<h4>SPAWNCUBES (click one to hold it, then click the ground to place what it says)</h4><div>${SC_KINDS.map((q) => `<button data-cr="item" data-v="sc_${q[0]}">${q[1]}</button>`).join('')}</div>
 <h4>ROBOTS</h4><div>${CR_ROBOTS.map((s, i) => `<button data-cr="rb" data-v="${i}">${s[0]}</button>`).join('')}</div>
 <h4>BUILDING BLOCKS AND PARTS (unlimited)</h4><div>${CR_MATS.map((k) => `<button data-cr="item" data-v="${k}">${IK[k].name}</button>`).join('')}${Object.keys(RPART).map((k) => `<button data-cr="part" data-v="${k}">${RPART[k].name}</button>`).join('')}</div>
 <h4>ITEMS (click to hold one)</h4><div>${items.map((k) => `<button data-cr="item" data-v="${k}">${IK[k].name || k}</button>`).join('')}</div>
@@ -11076,6 +11189,7 @@ const CreativeUI = {
     else if (a === 'fly') { me.fly = !me.fly; me.v.y = 0; }
     else if (a === 'builder') { CreativeUI.close(); RobotBuilderUI.open({ x, y: me.y, z }); return; }
     else if (a === 'clear') { for (const q of [...G.actors.values()]) if (q.zmb && q.alive) { if (isAuth()) damageActor(q, me, 9999, 1, false, [0, 1, 0], [q.x, q.y + 1, q.z], { x: me.x, z: me.z }); } }
+    else if (a === 'tractor' || a === 'car') { if (isAuth()) { const fx2 = -Math.sin(me.yaw), fz2 = -Math.cos(me.yaw); spawnCar(me.x + fx2 * 7, me.z + fz2 * 7, a === 'tractor' ? 2 : false, me.yaw); } else showMsg('Only the host can spawn vehicles', 1500); }
     else if (a === 'nobots') { if (isAuth()) for (const e of robotList()) robotDestroy(e); }
     else if (a === 'item') { if (isMat(v)) { me.held = { k: v, n: 7, w: 0 }; } else me.held = { k: v, n: 1, w: 0 }; buildInventoryHUD(); }
     else if (a === 'part') gainPart(v, 20, true);
@@ -11093,6 +11207,7 @@ crEl.addEventListener('click', (e) => { const b = e.target.closest('[data-cr]');
 /* ---- ultra performance ---- */
 const UL = { t: 0, hid: new Set() };
 function ultraApply() {
+  globalThis.__apxUltra = !!cfg.ultra;
   if (cfg.ultra) { if (!cfg.preUltra) cfg.preUltra = cfg.gfx; setPreset('mega'); camera.far = 140; }
   else { if (cfg.preUltra) setPreset(GFX[cfg.preUltra] ? cfg.preUltra : 'low'); cfg.preUltra = null; camera.far = 450; for (const o of UL.hid) o.visible = true; UL.hid.clear(); }
   camera.updateProjectionMatrix(); applyGfx(); G_PR.cur = 0; resize();
@@ -11471,7 +11586,7 @@ function spillChest(b) { if (b.k !== 'chest' || !isAuth() || !b.items) return; f
 const buildExtra = (b) => ({ bh: b.bh || undefined, op: b.open ? 1 : undefined, it: b.items && b.items.length ? b.items : undefined });
 function applyExtra(b, q) { if (!b || !q) return; if (q.bh) b.bh = q.bh | 0; if (b.k === 'chest' && Array.isArray(q.it)) b.items = q.it.slice(0, CHEST_MAX).map(cleanEntry).filter(Boolean); if (q.op) setDoor(b, true); }
 
-window.__game = { plantHeld, stowHeld, sortBag, farmOf, applySnap, fireRay, robotSend, CreativeUI, ultraApply, existingFarm, farmOf, cfg, RoboticsSystem, RobotBuilderUI, robotList, buildRobotMesh, cleanBlueprint, robotStats, robotCost, robotApply, robotSave, pouch, gainPart, spendMat, labSpot, aimedRobot, cartList, cartApply, cartClear, makeCartSave: () => cartSave(), rayRail: () => aimedRail(G.me), startBloodMoon, spawnSurvivor, spawnBoss, igniteAt, ACH, achStat, achData: () => achData, svSave, svIdx, svGet, endMatch, applyGfx, cfg, startSP, spawnZombie, launchRocket, rocketBoom, stepSurf, ZK, makeBuild, pieceBoxes, mineSwing, addMat, PIECES, WEAPONS, selectWeapon, fx, WX, wxKind, chatShow, sendChat, openChat, closeChat, toggleMap, drawMap, useHeld, takeHeld, TRK_KEYS, rebuildRig, lookOf, cleanText, SKINS, killActor, grabItem, hitActor, fireRay, ufoExplode, ufoSync, ufoDamage, throwEbomb, canHurt, sound, hitBuild, impactFx, spawnZombie, zvoice, G, cfg, save, UPS, buyUpgrade, award, openShop, openSettings, applyCfg, renderSettings, fx, MP, P2P, CG, selectWeapon, selectSlot, createRoom, joinRoom, quickPlay, startSP, balanceBots, humans, shootOnce, startReload, bloodAt, damageActor, killActor, onNet, setPaused, showPanel, showTitle, setTrigger: (v) => { trigger = v; }, getT: () => T, keys, spawnItem, dropCurrent, useHeld, takeHeld, handRelease, itemsTick, dropLoot, spawnZombie, spawnAlly, balanceParty, playOpen, spawnCar, enterCar, exitCar, felTree, chopTree, punchGround, digCellNet, climbTick, zClimb, placeBuild, ghostSet, ghostTick, makeBuild, addLog, logSwing, bmOpen, bmMove, bmClose, IK };
+window.__game = { clickTrigger: () => { trigger = true; }, driveStep, spawnCar, enterCar, punchGround, mineSwing, useHeld, crSpawnAt, plantHeld, stowHeld, sortBag, farmOf, applySnap, fireRay, robotSend, CreativeUI, ultraApply, existingFarm, farmOf, cfg, RoboticsSystem, RobotBuilderUI, robotList, buildRobotMesh, cleanBlueprint, robotStats, robotCost, robotApply, robotSave, pouch, gainPart, spendMat, labSpot, aimedRobot, cartList, cartApply, cartClear, makeCartSave: () => cartSave(), rayRail: () => aimedRail(G.me), startBloodMoon, spawnSurvivor, spawnBoss, igniteAt, ACH, achStat, achData: () => achData, svSave, svIdx, svGet, endMatch, applyGfx, cfg, startSP, spawnZombie, launchRocket, rocketBoom, stepSurf, ZK, makeBuild, pieceBoxes, mineSwing, addMat, PIECES, WEAPONS, selectWeapon, fx, WX, wxKind, chatShow, sendChat, openChat, closeChat, toggleMap, drawMap, useHeld, takeHeld, TRK_KEYS, rebuildRig, lookOf, cleanText, SKINS, killActor, grabItem, hitActor, fireRay, ufoExplode, ufoSync, ufoDamage, throwEbomb, canHurt, sound, hitBuild, impactFx, spawnZombie, zvoice, G, cfg, save, UPS, buyUpgrade, award, openShop, openSettings, applyCfg, renderSettings, fx, MP, P2P, CG, selectWeapon, selectSlot, createRoom, joinRoom, quickPlay, startSP, balanceBots, humans, shootOnce, startReload, bloodAt, damageActor, killActor, onNet, setPaused, showPanel, showTitle, setTrigger: (v) => { trigger = v; }, getT: () => T, keys, spawnItem, dropCurrent, useHeld, takeHeld, handRelease, itemsTick, dropLoot, spawnZombie, spawnAlly, balanceParty, playOpen, spawnCar, enterCar, exitCar, felTree, chopTree, punchGround, digCellNet, climbTick, zClimb, placeBuild, ghostSet, ghostTick, makeBuild, addLog, logSwing, bmOpen, bmMove, bmClose, IK };
 
 window.addEventListener('pointerdown', () => sound.init(), { once: true });          // audio needs a user gesture
 document.addEventListener('visibilitychange', () => { const c = sound.ctx; if (!c || !c.suspend) return; (document.hidden ? c.suspend() : c.resume()).catch(() => {}); });
