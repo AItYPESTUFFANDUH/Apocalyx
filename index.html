@@ -1862,6 +1862,7 @@ class World extends Level {
   }
   /** what a pickaxe could take from this box: a wall layer of a building, or a boulder */
   mineInfo(bx) {
+    if (bx.labKey) { if (this.felled.has(bx.labKey)) return null; return { key: bx.labKey, i: 0, j: 0, mat: 'scrap', x: (bx.x0 + bx.x1) / 2, z: (bx.z0 + bx.z1) / 2, y: (bx.y0 + bx.y1) / 2 }; }
     const MAT = { brick: 'brick', plaster: 'brick', concrete: 'stone', rock: 'stone', wood: 'log', metal: 'scrap', ceiling: 'stone', floor: 'stone', tile: 'stone', asphalt: 'stone', woodfloor: 'log' };
     const cx = (bx.x0 + bx.x1) / 2, cz = (bx.z0 + bx.z1) / 2, i = Math.floor(cx / CELL), j = Math.floor(cz / CELL);
     for (const s of this.settlementsNear(i, j, 2)) {
@@ -4607,7 +4608,7 @@ function resetLoadout(me) {
 }
 function showViewModel() {
   const me = G.me; if (!me) return;
-  vmModels.forEach((m, i) => { m.visible = i === me.cur; });
+  vmModels.forEach((m, i) => { m.visible = i === me.cur && !(i === 20 && me.held); });
   const s = vmModels[1].userData.silencer; if (s) s.visible = me.ws.sil;
 }
 
@@ -6269,6 +6270,7 @@ function applySnap(m) {
     seen.add(p.id);
     if (p.id === myId) { if (me) { me.kills = p.ks; me.deaths = p.ds; if (me.alive && p.al) { me.hp = p.hp; me.armor = p.am || 0; } } continue; }
     let a = getActor(p.id);
+    if (p.zb && p.zk !== 'F' && G.level && G.level.surfaceY && G.level.ensureChunk) { const L = G.level; if (!L.chunks.has(Math.floor(p.x / 32) + ',' + Math.floor(p.z / 32))) { L.preload(p.x, p.z, 0); if (!L.chunks.has(Math.floor(p.x / 32) + ',' + Math.floor(p.z / 32))) continue; } const gy = L.surfaceY(p.x, p.z); if (Number.isFinite(gy) && (p.y > gy + 6 || p.y < gy - 6)) p.y = gy; }
     if (!a) { a = makeActor({ id: p.id, name: p.n, team: p.tm, bot: !!p.b, zmb: !!p.zb, zk: p.zk, sk: p.sk, remote: true, peer: !p.b }); if (a.zmb && p.zk) a.zk = p.zk; a.x = a.tx = p.x; a.y = a.ty = p.y; a.z = a.tz = p.z; a.yaw = a.tyaw = p.yw; a.px_ = p.x; a.pz_ = p.z; }
     if (p.mh) { a.maxHp = p.mh; a.hp = p.hp; }
     if (p.cj) { a.ally = 'camp'; a.job = String(p.cj); }
@@ -6319,7 +6321,9 @@ function onNet(m, from) {
       }
       MP.keep = false;
       if (m.map && m.map.hc && hcDied(m.map.seed)) { quitToMenu(); hcNote('You already died in this hardcore world. There is no coming back.'); break; }
+      for (const z of [...G.actors.values()]) removeActor(z);   // wipe anything local before the host's world loads
       loadLevel(m.map || { idx: 0 });
+      if (G.gm === 'inf') { setText('scCT', 'WAVE ' + G.infW); setText('scT', G.infZ + ' ZOMBIES'); } else if (G.gm === 'world') { setText('scCT', 'KILLS 0'); setText('scT', '0 M'); }
       const a = makeActor({ id: myId, name: m.name, team: m.team, local: true }); G.me = a; resetLoadout(a); respawn(a); if (m.sp) { placeAt(a, m.sp); a.spawnAt = null; }
       setMpStatus('Connected'); showInvite(MP.code);
       if (m.lobby) { showLobby([m.name]); break; }
@@ -6451,7 +6455,7 @@ function onNet(m, from) {
     case 'closed': if (from === hostId && G.role === 'client') worldClosed(); break;
     case 'kick': if (from === hostId && G.role === 'client') kickedAfk(); break;
     case 'ufo': case 'uh': case 'ufox': case 'zap': case 'zapreq': netUfo(m, from); break;
-    case 'tf': case 'bd': case 'dg': case 'bx': netBuild(m, from); break;
+    case 'tf': case 'bd': case 'dg': case 'bx': case 'gf': netBuild(m, from); break;
     case 'heal': { if (G.role !== 'host') break; const a = getActor(from); if (a && a.alive) a.hp = Math.min(a.maxHp, a.hp + clamp(+m.n || 0, 0, 60)); break; }
     case 'hurt': if (me && me.alive && from === hostId) { if (me.part) { const lb = LIMB_ORDER[m.l | 0] || 'torso'; me.part[lb] = (me.part[lb] || 0) + (m.d || 10); } if (m.w === 9 || (WEAPONS[m.w | 0] && WEAPONS[m.w | 0].kb)) knockdown(me, m.from[0], m.from[1], m.w === 9 ? m.d || 20 : 60); me.hp = m.hp; me.hitImp = 1; localHurt(me, m.d || 10, m.from[0], m.from[1], !!m.h); } break;
     case 'bl': { // blood for hits you did not shoot yourself
@@ -6727,6 +6731,7 @@ const heal = (n, msg) => (me) => { healMe(n); showMsg(msg + '  +' + n + ' HP', 1
 const coinGain = (lo, hi, msg) => () => { const n = lo + Math.floor(Math.random() * (hi - lo + 1)); save.coins += n; saveSave(); updateCoinUI(); uiSound('coin', { vol: 0.7 }); showMsg(msg + '  +' + n + ' coins', 1600); };
 const KEEP = (n) => () => { showMsg(n + ' - just a keepsake. Q to drop it', 1500); return false; };
 const TRK = {
+  gas: { n: 'Gas tank', t: 1.6, m: [[0.2, 0.3, 0.12, 0xc0281c], [0.07, 0.05, 0.07, 0x222222, 0.04, 0.17, 0], [0.04, 0.12, 0.04, 0x8a8a90, -0.05, 0.2, 0]], use: (me) => { const g = aimedGen(); if (!g) { showMsg('Aim at a generator and click to fuel it', 1700); return false; } genFuel(g, 300, true); } },
   bandage: { n: 'Bandage', t: 0.9, m: [[0.26, 0.1, 0.14, 0xe9e4d2], [0.27, 0.11, 0.05, 0xb73a3a, 0, 0, 0]], use: (me) => { healMe(20); for (const k in me.part) me.part[k] = 0; me.bleed = 0; showMsg('Bandaged  +20 HP, bleeding stopped', 1500); } },
   pills: { n: 'Painkillers', t: 0.8, m: [[0.1, 0.18, 0.1, 0xd88a1f], [0.11, 0.05, 0.11, 0xeeeeee, 0, 0.1, 0]], use: heal(35, 'Painkillers') },
   beans: { n: 'Canned beans', t: 1.3, m: [[0.14, 0.17, 0.14, 0x9a7a3a], [0.15, 0.06, 0.15, 0xb33a2a, 0, 0, 0]], use: heal(18, 'Ate beans') },
@@ -6952,7 +6957,7 @@ const handRoot = new THREE.Group(); vmScene.add(handRoot);
 let heldMeshK = null, heldMesh = null;
 function updateHand(dt) {
   const me = G.me, H = G.hand; if (!me) return;
-  const koA = me.ko && me.ko.t < me.ko.dur, want = H.f && me.alive && !koA;
+  const koA = me.ko && me.ko.t < me.ko.dur, want = (H.f || H.rob) && me.alive && !koA; robotCarryTick(me, H);
   H.ext += ((want ? 1 : 0) - H.ext) * Math.min(1, dt * (want ? 4 : 7)); if (!want) { H.hx *= Math.exp(-dt * 8); H.hy *= Math.exp(-dt * 8); }
   const hk = me.held ? me.held.k + (me.held.w || 0) : null;
   if (hk !== heldMeshK) { if (heldMesh) { handRoot.remove(heldMesh); heldMesh = null; } heldMeshK = hk; if (me.held) { heldMesh = makeItemMesh(me.held.k, me.held.w); heldMesh.scale.setScalar(0.9); heldMesh.position.set(0, 0.05, -0.1); heldMesh.rotation.y = 0.5; handRoot.add(heldMesh); } }
@@ -6968,7 +6973,8 @@ function updateHand(dt) {
     const t = handTip(me, H.ext); let best = 0.62, bs = null;
     for (const it of G.items.values()) { if (!it.rest && !it.thrown) continue; const d = Math.hypot(it.x - t[0], it.y + 0.2 - t[1], it.z - t[2]); if (d < best) { best = d; bs = { it }; } }
     for (const c of G.level.crates) { if (!c.mesh.visible || c.kind !== 'med') continue; const d = Math.hypot(c.x - t[0], c.y + 0.3 - t[1], c.z - t[2]); if (d < best) { best = d; bs = { crate: c }; } }
-    H.touch = bs; if (bs && !H.hint) { H.hint = true; showMsg('Release F to grab', 700); } if (!bs) H.hint = false;
+    if (!me.held && !H.rob) for (const e of robotList()) { if (e.held && e.held !== myId) continue; const d = Math.hypot(e.x - t[0], e.y + 0.5 - t[1], e.z - t[2]); if (d < Math.max(best, 1.1)) { best = Math.min(best, d); bs = { robot: e }; } }
+    H.touch = bs; if (bs && !H.hint) { H.hint = true; showMsg(bs.robot ? 'Release F to grab the ' + bs.robot.name : 'Release F to grab', 700); } if (!bs) H.hint = false;
   }
   // using the held item (hold left click)
   if (H.using && me.held && me.alive && !H.f) {
@@ -6978,9 +6984,28 @@ function updateHand(dt) {
     else if (H.useT >= need) { useHeld(); H.using = false; }
   } else if (!H.using) H.useT = 0;
 }
+/** Carried robot: it hovers where the player aims (up to 5 m) while the arm stays out; tapping F sets it down there. */
+function robotCarryPos(me) {
+  const f = aimBasis(me).f, ey = eyeHeight(me), wh = G.level.raycast(me.x, ey, me.z, f[0], f[1], f[2], 5, true), d = wh ? Math.max(1.2, wh.t - 0.6) : 5;
+  const x = me.x + f[0] * d, z = me.z + f[2] * d, top = ey + f[1] * d, g = G.level.raycast(x, top + 0.3, z, 0, -1, 0, 14, true);
+  return { x, z, y: g ? top + 0.3 - g.t : me.y };
+}
+function robotCarryTick(me, H) {
+  const e = H.rob; if (!e) return;
+  const R = robotsOf();
+  if (!me.alive || !R.m.has(e.id) || (e.held && e.held !== myId)) { if (R.m.has(e.id)) robotSend({ op: 'carry', id: e.id, h: 0, x: e.x, y: e.y, z: e.z, yw: e.yaw }); e.held = 0; H.rob = null; return; }
+  const q = robotCarryPos(me); e.x = e.tx = q.x; e.z = e.tz = q.z; e.y = e.ty = q.y + 0.35; e.yaw = e.tyaw = me.yaw + Math.PI; e.moving = 0; e.dest = null;
+  H.robT = (H.robT || 0) - 1 / 60; if (H.robT <= 0) { H.robT = 0.07; robotSend({ op: 'carry', id: e.id, h: 1, x: e.x, y: e.y, z: e.z, yw: e.yaw }); }
+}
+function robotPlace() {
+  const me = G.me, H = G.hand, e = H.rob; if (!e || !me) return; const q = robotCarryPos(me);
+  e.x = e.tx = q.x; e.z = e.tz = q.z; e.y = e.ty = q.y; e.held = 0; H.rob = null; H.f = false; H.touch = null;
+  robotSend({ op: 'carry', id: e.id, h: 0, x: q.x, y: q.y, z: q.z, yw: e.yaw }); sound.play('imp_metal', { pos: { x: q.x, z: q.z }, vol: 0.5 }); showMsg('Placed the ' + e.name, 1200);
+}
 function handRelease() {
   const H = G.hand, me = G.me; if (!H.f) return; H.f = false; if (!me || !me.alive) return;
   if (H.touch && H.touch.it && me.held) grabItem(H.touch.it);
+  if (H.touch && H.touch.robot && !me.held && !H.rob) { H.rob = H.touch.robot; H.rob.held = myId; H.robT = 0; robotSend({ op: 'carry', id: H.rob.id, h: 1, x: H.rob.x, y: H.rob.y, z: H.rob.z, yw: H.rob.yaw }); showMsg('Carrying the ' + H.rob.name + ' - tap F to place it', 1800); H.touch = null; return; }
   if (H.touch && !me.held) { if (H.touch.it) grabItem(H.touch.it); else if (H.touch.crate) { const c = H.touch.crate; c.taken = 1e12; c.mesh.visible = false; if (G.level.looted) G.level.looted.add(c.key); takeHeld({ k: 'med', n: 0, w: 0 }); } }
   H.touch = null;
 }
@@ -7255,6 +7280,7 @@ function lootRoll(dt) {
     else if (r < 0.14) spawnItem(r < 0.07 ? 'tent' : 'fire', c.x + 1, c.z + 1, { ...sp(0.4, 0.4), w: Math.floor(r * 100) });
     else if (r < 0.3) spawnItem('ammo', c.x - 1, c.z, { ...sp(-0.5, 0), n: 24 });
     else if (r >= 0.4 && r < 0.46) spawnItem('whistle', c.x + 1, c.z + 1, sp(0.4, 0.4));
+    else if (r >= 0.46 && r < 0.53 && ['cabin', 'farm', 'junkyard', 'factory', 'warehouse', 'gas', 'power', 'town', 'firestn'].includes(kind)) spawnItem('gas', c.x - 1, c.z + 1, sp(-0.4, 0.4));
     else if (r < 0.37 && ['junkyard', 'factory', 'farm', 'warehouse', 'power', 'prison'].includes(kind)) spawnItem('gun', c.x + 1, c.z - 1, { ...sp(0.4, -0.4), w: 43, n: 0 });
   }
   // loose rocks near people, on open ground
@@ -7512,7 +7538,7 @@ const mineHits = new Map();
 const MINE_YIELD = { brick: [2, 3], stone: [2, 4], log: [2, 3], scrap: [1, 3] };
 function mineBreak(info, local) {
   const L = G.level; if (!L || L.felled.has(info.key)) return;
-  L.mineKey(info.key, info.i, info.j);
+  if (info.key.startsWith('lab:')) { L.felled.add(info.key); labBreakKey(info.key); } else L.mineKey(info.key, info.i, info.j);
   fx.dust(info.x, info.y, info.z, 0, 1, 0); fx.dust(info.x, info.y + 0.4, info.z, 0, 1, 0); sound.play('imp_concrete', { pos: { x: info.x, z: info.z }, vol: 1 }); sound.play('imp_wood', { pos: { x: info.x, z: info.z }, vol: 0.6 });
   if (local && G.mp) { const m = { t: 'mn', k: info.key, i: info.i, j: info.j }; if (G.role === 'host') P2P.send(m); else if (hostId) P2P.send(m, hostId); }
 }
@@ -7545,7 +7571,7 @@ function logSwing() {
 }
 /** pieces: boxes relative to a base point, facing d (0 = -z, 1 = +x, 2 = +z, 3 = -x) */
 const PIECES = [
-  { k: 'wall', name: 'Wall' }, { k: 'ramp', name: 'Ramp' }, { k: 'spiral', name: 'Spiral stairs' }, { k: 'stairs', name: 'Tall stairs' }, { k: 'window', name: 'Window wall' }, { k: 'fence', name: 'Fence' }, { k: 'table', name: 'Table' }, { k: 'chair', name: 'Chair' }, { k: 'floor', name: 'Floor' }, { k: 'barricade', name: 'Barricade' }, { k: 'pillar', name: 'Pillar' }, { k: 'roof', name: 'Roof' }, { k: 'palisade', name: 'Palisade' }, { k: 'door', name: 'Doorway' }, { k: 'torch', name: 'Torch' }, { k: 'chest', name: 'Chest' }, { k: 'bed', name: 'Bed' }, { k: 'rail', name: 'Rail' }, { k: 'cart', name: 'Cart' }, { k: 'bench', name: 'Robotics bench' }, { k: 'flap', name: 'Cart flap wall' }, { k: 'planter', name: 'Planter box' },
+  { k: 'wall', name: 'Wall' }, { k: 'ramp', name: 'Ramp' }, { k: 'spiral', name: 'Spiral stairs' }, { k: 'stairs', name: 'Tall stairs' }, { k: 'window', name: 'Window wall' }, { k: 'fence', name: 'Fence' }, { k: 'table', name: 'Table' }, { k: 'chair', name: 'Chair' }, { k: 'floor', name: 'Floor' }, { k: 'barricade', name: 'Barricade' }, { k: 'pillar', name: 'Pillar' }, { k: 'roof', name: 'Roof' }, { k: 'palisade', name: 'Palisade' }, { k: 'door', name: 'Doorway' }, { k: 'torch', name: 'Torch' }, { k: 'chest', name: 'Chest' }, { k: 'bed', name: 'Bed' }, { k: 'rail', name: 'Rail' }, { k: 'cart', name: 'Cart' }, { k: 'bench', name: 'Robotics bench' }, { k: 'flap', name: 'Cart flap wall' }, { k: 'planter', name: 'Planter box' }, { k: 'gen', name: 'Generator' }, { k: 'bulb', name: 'Light bulb' },
 ];
 /* torch facing d: 0 standing on a floor, 1..4 fixed to a surface that faces +x, -x, +z, -z */
 const TORCH_N = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -7561,6 +7587,40 @@ function torchMesh(bd) {
   g.add(pole); g.position.set(bd.x, bd.y, bd.z); g.userData.flames = [fl, core]; return g;
 }
 let torchLights = null, torchFx = 0;
+/* ---- generators (fuelled with gas tanks) and the light bulbs they power ---- */
+const aimedGen = () => { const b = usableAim(); return b && b.k === 'gen' ? b : null; };
+function genFuel(b, secs, send) {
+  b.fuel = Math.min(900, (b.fuel || 0) + secs); sound.play('pickup', { vol: 0.8 }); showMsg('Generator fuelled: runs for ' + Math.ceil(b.fuel / 60) + ' min', 2200);
+  if (send) netUp({ t: 'gf', i: b.id, f: Math.round(b.fuel) });
+}
+function genMesh(x, y, z, d) {
+  const g = new THREE.Group(), a = d % 2 === 0, B = (w, h, dd, c, px, py, pz) => ibox(a ? w : dd, h, a ? dd : w, c, x + (a ? px : pz), y + py, z + (a ? pz : px));
+  g.add(B(1.1, 0.12, 0.8, 0x2a2d31, 0, 0.06, 0), B(1.0, 0.55, 0.7, 0xc2452c, 0, 0.4, 0), B(0.3, 0.32, 0.4, 0x2d3238, -0.3, 0.84, 0), B(0.4, 0.08, 0.5, 0x777c82, 0.25, 0.7, 0));
+  const led = ibox(0.1, 0.1, 0.05, 0xdd2222, 0.3, y + 0.5, 0); led.position.set(x + (a ? 0.3 : 0.38), y + 0.5, z + (a ? 0.38 : 0.3)); led.material = new THREE.MeshBasicMaterial({ color: 0xdd2222 }); g.add(led); g.userData.led = led; return g;
+}
+function bulbMesh(x, y, z) {
+  const g = new THREE.Group(); g.add(ibox(0.1, 1.9, 0.1, 0x3a3d42, x, y + 0.95, z), ibox(0.26, 0.06, 0.26, 0x3a3d42, x, y + 1.93, z));
+  const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8), new THREE.MeshBasicMaterial({ color: 0x55504a })); lamp.position.set(x, y + 2.12, z); g.add(lamp); g.userData.lamp = lamp; return g;
+}
+let bulbLights = null;
+function genTick(dt) {
+  const gens = [], bulbs = []; for (const b of G.builds) { if (b.k === 'gen') gens.push(b); else if (b.k === 'bulb') bulbs.push(b); }
+  if (!gens.length && !bulbs.length && !bulbLights) return;
+  for (const g of gens) {
+    if (g.fuel > 0) g.fuel = Math.max(0, g.fuel - dt);
+    const led = g.mesh.userData && g.mesh.userData.led; if (led && led.material) led.material.color.setHex(g.fuel > 0 ? 0x33ee55 : 0xdd2222);
+    if (g.fuel > 0 && Math.random() < dt * 0.5) fx.smokePuff(g.x, g.y + 0.95, g.z, 0.2, 0.1);
+  }
+  if (!bulbLights) { bulbLights = []; for (let i = 0; i < 4; i++) { const l = new THREE.PointLight(0xfff0c0, 0, 13, 1.5); scene.add(l); bulbLights.push(l); } }
+  const me = G.me, lit = [];
+  for (const b of bulbs) {
+    const on = gens.some((g) => g.fuel > 0 && Math.hypot(g.x - b.x, g.z - b.z) < 30 && Math.abs(g.y - b.y) < 8); b.on = on;
+    const lamp = b.mesh.userData && b.mesh.userData.lamp; if (lamp && lamp.material) lamp.material.color.setHex(on ? 0xfff2b8 : 0x55504a);
+    if (on && me) lit.push({ b, d: (b.x - me.x) ** 2 + (b.z - me.z) ** 2 });
+  }
+  lit.sort((p, q) => p.d - q.d);
+  bulbLights.forEach((l, i) => { const e = lit[i]; if (!e || e.d > 6400) { l.intensity = 0; return; } l.position.set(e.b.x, e.b.y + 2.2, e.b.z); l.intensity = 2.2; });
+}
 function torchTick(dt) {
   const list = G.builds.filter((b) => b.k === 'torch');
   if (!list.length && !torchLights) return;
@@ -7595,6 +7655,8 @@ function torchPose() {
 }
 function pieceBoxes(k, x, y, z, d) {
   if (k === 'torch' || k === 'rail' || k === 'cart') return [];
+  if (k === 'gen') return [d % 2 === 0 ? { x0: x - 0.6, x1: x + 0.6, z0: z - 0.42, z1: z + 0.42, y0: y, y1: y + 0.85, type: 5 } : { x0: x - 0.42, x1: x + 0.42, z0: z - 0.6, z1: z + 0.6, y0: y, y1: y + 0.85, type: 5 }];
+  if (k === 'bulb') return [{ x0: x - 0.12, x1: x + 0.12, z0: z - 0.12, z1: z + 0.12, y0: y, y1: y + 2.0, type: 5 }];
   if (k === 'bench') return [d % 2 === 0 ? { x0: x - 0.9, x1: x + 0.9, z0: z - 0.42, z1: z + 0.42, y0: y, y1: y + 0.94, type: 5 } : { x0: x - 0.42, x1: x + 0.42, z0: z - 0.9, z1: z + 0.9, y0: y, y1: y + 0.94, type: 5 }];
   if (k === 'chest') return [d % 2 === 0 ? { x0: x - 0.55, x1: x + 0.55, z0: z - 0.37, z1: z + 0.37, y0: y, y1: y + 0.7, type: 5 } : { x0: x - 0.37, x1: x + 0.37, z0: z - 0.55, z1: z + 0.55, y0: y, y1: y + 0.7, type: 5 }];
   if (k === 'bed') return [d % 2 === 0 ? { x0: x - 0.57, x1: x + 0.57, z0: z - 1.05, z1: z + 1.05, y0: y, y1: y + 0.45, type: 5 } : { x0: x - 1.05, x1: x + 1.05, z0: z - 0.57, z1: z + 0.57, y0: y, y1: y + 0.45, type: 5 }];
@@ -7636,8 +7698,8 @@ function tileUv(geo, w, h, d) {
 function buildMesh(boxes, mat, textured) { const tex = textured && BTEX[mat], wm = tex ? bTexMats(mat) : bMats(mat || 'log'), g = new THREE.Group(); boxes.forEach((b, i) => { const m = new THREE.Mesh(tex ? tileUv(new THREE.BoxGeometry(b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0), b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0) : new THREE.BoxGeometry(b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0), wm[b.post ? 1 : i % 3]); m.position.set((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2); g.add(m); }); return g; }
 function makeBuild(k, x, y, z, d, id, mat) {
   const boxes = pieceBoxes(k, x, y, z, d); for (const b of boxes) G.level.addDyn(b);
-  mat = BMAT[mat] ? mat : 'log'; const mesh = k === 'torch' ? torchMesh({ x, y, z, d }) : k === 'rail' ? railGroup(x, y, z) : k === 'bench' ? benchMesh(x, y, z, d) : buildMesh(boxes, mat, k !== 'chest' && k !== 'door' && k !== 'bed'); if (k === 'flap') for (let i = -2; i <= 2; i++) { const u = i * 0.32, a = d % 2 === 0; mesh.add(ibox(a ? 0.28 : 0.05, 0.92, a ? 0.05 : 0.28, 0x232323, x + (a ? u : 0), y + 0.52, z + (a ? 0 : u))); }
-  scene.add(mesh); const bd = { id: id || ('b' + (myId || 'h') + '_' + buildSeq++), k, x, y, z, d, boxes, mesh, mat, hp: BMAT[mat].hp }; G.builds.push(bd); dressBuild(bd);
+  mat = BMAT[mat] ? mat : 'log'; const mesh = k === 'torch' ? torchMesh({ x, y, z, d }) : k === 'rail' ? railGroup(x, y, z) : k === 'gen' ? genMesh(x, y, z, d) : k === 'bulb' ? bulbMesh(x, y, z) : k === 'bench' ? benchMesh(x, y, z, d) : buildMesh(boxes, mat, k !== 'chest' && k !== 'door' && k !== 'bed'); if (k === 'flap') for (let i = -2; i <= 2; i++) { const u = i * 0.32, a = d % 2 === 0; mesh.add(ibox(a ? 0.28 : 0.05, 0.92, a ? 0.05 : 0.28, 0x232323, x + (a ? u : 0), y + 0.52, z + (a ? 0 : u))); }
+  scene.add(mesh); const bd = { id: id || ('b' + (myId || 'h') + '_' + buildSeq++), k, x, y, z, d, boxes, mesh, mat, hp: BMAT[mat].hp, fuel: 0 }; G.builds.push(bd); dressBuild(bd);
   const same = G.builds.filter((q) => (q.k === 'rail') === (k === 'rail'));
   if (same.length > 260) { const o = same[0]; G.builds.splice(G.builds.indexOf(o), 1); for (const b of o.boxes) G.level.removeDyn(b); scene.remove(o.mesh); }
   return bd;
@@ -7692,6 +7754,14 @@ function placeBuild() {
   const P = gh.pose, k = gh.k;
   if (k === 'torch' && me.held.k !== 'log') { showMsg('Torches are made from wood. Chop a tree for logs', 1600); return; }
   if (k === 'bench' && G.cr && !me.held) return;
+  if (k === 'gen' || k === 'bulb') {
+    const cost = k === 'gen' ? 6 : 1, nm = k === 'gen' ? 'A generator' : 'A light bulb';
+    if (!G.cr && (me.held.k !== 'scrap' || matCount(me, 'scrap') < cost)) { showMsg(nm + ' is made from ' + cost + ' scrap metal (you have ' + matCount(me, 'scrap') + ')', 2000); return; }
+    if (slotTaken(k, P)) { showMsg('Something is already built there', 900); return; }
+    const bd = makeBuild(k, P.x, P.y, P.z, P.d, null, 'scrap'); if (!G.cr) spendMat(me, 'scrap', cost); achStat('built');
+    netUp({ t: 'bd', i: bd.id, k, x: P.x, y: P.y, z: P.z, d: P.d, mt: 'scrap' }); sound.play('pickup', { vol: 0.8 }); ghostClear();
+    showMsg(k === 'gen' ? 'Generator placed. Hold a gas tank and click it to fuel it' : 'Bulb placed. It lights up when a fuelled generator is within 30 m', 3600); return;
+  }
   if (k === 'bench') {
     const no = benchProblem(P); if (no) { showMsg(no, 1800); return; }
     const bd = makeBuild(k, P.x, P.y, P.z, P.d, null, 'scrap'); spendMat(me, 'scrap', BENCH_COST); achStat('built'); netUp({ t: 'bd', i: bd.id, k, x: P.x, y: P.y, z: P.z, d: P.d, mt: 'scrap' }); sound.robot('build'); ghostClear(); showMsg('Bench placed. Look at it: E = build a robot, F with a log = carve parts', 4000); return;
@@ -7733,6 +7803,7 @@ function netBuild(m, from) {
     case 'cf': { const t = G.level && G.level.cactusNear && G.level.cactusNear(m.x, m.z, 0.8); if (t) smashCactus(t, true); if (G.role === 'host') P2P.send(m); break; }
     case 'tf': { const t = G.level && G.level.treeNear(m.x, m.z, 0.8); if (t) felTree(t, m.dx, m.dz, true); if (G.role === 'host') P2P.send(m); break; }
     case 'bx': { const b = G.builds.find((x) => x.id === m.i); if (b) removeBuild(b, false); if (G.role === 'host') P2P.send(m); break; }
+    case 'gf': { const b = G.builds.find((x) => x.id === m.i && x.k === 'gen'); if (b && Number.isFinite(m.f)) { b.fuel = Math.max(0, Math.min(900, m.f)); } if (G.role === 'host') P2P.send(m); break; }
     case 'bd': if (G.level && !G.builds.some((b) => b.id === m.i)) { applyExtra(makeBuild(m.k, m.x, m.y, m.z, m.d, m.i, m.mt), m); if (G.role === 'host') P2P.send(m); } break;
   }
 }
@@ -8704,6 +8775,7 @@ function clickToPlay() {
 /* ---- the crash site: wreck, health kits and everybody's weapons ---- */
 function clearWreck() {
   if (torchLights) for (const l of torchLights) l.intensity = 0;
+  if (bulbLights) for (const l of bulbLights) l.intensity = 0;
   const w = G.wreck; if (!w) return; scene.remove(w.group); if (w.level) w.level.extra = null; G.wreck = null;
 }
 function buildWreck(d) {
@@ -8921,7 +8993,7 @@ window.addEventListener('keydown', (e) => {
   if (G.drive && (c === 'KeyF' || c === 'KeyQ')) return;
   if (c === 'KeyR' && G.ghost) { G.ghost.rot = (G.ghost.rot + 1) % 4; G.ghost.sig = ''; return; }
   if (G.chestOpen && chestKey(c)) { e.preventDefault(); return; }
-  if (c === 'KeyF') { const sv = !G.me.slp && !G.gui && survivorAim(); if (sv) { fDown(sv); return; } if (useF()) return; G.hand.f = true; G.hand.using = false; return; }
+  if (c === 'KeyF') { if (G.hand.rob && G.me && G.me.alive) { robotPlace(); return; } const sv = !G.me.slp && !G.gui && survivorAim(); if (sv) { fDown(sv); return; } if (useF()) return; G.hand.f = true; G.hand.using = false; return; }
   if (c === 'KeyQ') { if (!giveGun()) dropCurrent(); return; }
   if (c === 'KeyY' && G.cr && !G.paused && !e.repeat) { if (G.gui === 'cr') guiClose(true); else if (!G.gui) CreativeUI.open(); return; }
   if (c === 'KeyE') { if (G.gui) guiClose(true); else if (!RoboticsSystem.eKey()) guiOpen('inv'); return; }
@@ -8949,7 +9021,7 @@ window.addEventListener('mousedown', (e) => {
   if (G.mode !== 'play' || !locked || G.paused || !G.me) return;
   if (e.button === 2 && G.me.held && isMat(G.me.held.k) && !G.hand.f) { bmOpen(); return; }
   if (e.button === 0 && G.ghost) { placeBuild(); return; }
-  if (e.button === 0) { if (G.me.held && !G.hand.f) { G.hand.using = true; return; } if (G.hand.f) return; trigger = true; G.me.ws.clickBuf = T + 0.12; } else if (e.button === 2) onAlt();
+  if (e.button === 0) { if (G.me.held && !G.hand.f) { const nw = performance.now(); if (nw - (G.lastClickT || 0) < 320) { G.lastClickT = 0; G.hand.using = false; stowHeld(); return; } G.lastClickT = nw; G.hand.using = true; return; } if (G.hand.f) return; trigger = true; G.me.ws.clickBuf = T + 0.12; } else if (e.button === 2) onAlt();
 });
 window.addEventListener('keyup', (e) => { if (e.code === 'KeyF') { if (!fUp()) handRelease(); } });
 window.addEventListener('mouseup', (e) => { if (e.button === 0) { trigger = false; G.hand.using = false; } if (e.button === 2 && G.bm) bmClose(true); if (e.button === 2 && G.me) G.me.ws.aimHeld = false; });
@@ -9052,6 +9124,15 @@ function drawMap(dt) {
       if (x0 > W + 40 || z0 > W + 40 || x0 + w < -40 || z0 + w < -40) continue;
       c.fillStyle = KIND_COL[s.kind] || '#aaa'; c.globalAlpha = 0.55; c.fillRect(x0, z0, w, w); c.globalAlpha = 1; c.strokeStyle = KIND_COL[s.kind] || '#aaa'; c.lineWidth = 2; c.strokeRect(x0, z0, w, w);
       c.fillStyle = '#fff'; c.strokeStyle = '#000'; c.lineWidth = 3; const lbl = KIND_NAME[s.kind] || s.kind; c.strokeText(lbl, x0 + w / 2, z0 + w / 2 + 4); c.fillText(lbl, x0 + w / 2, z0 + w / 2 + 4);
+    }
+  }
+  if (G.gm === 'world' && L.terrainH) {   // research bunkers
+    const lc = Math.floor(me.x / LAB_CELL), lz = Math.floor(me.z / LAB_CELL), rr = Math.min(6, Math.ceil(mapZoom / LAB_CELL) + 1);
+    c.font = 'bold 12px sans-serif'; c.textAlign = 'center';
+    for (let j = -rr; j <= rr; j++) for (let i = -rr; i <= rr; i++) {
+      const b = labSpot(lc + i, lz + j); if (!b) continue; const x = px(b.x), z = pz(b.z); if (x < -20 || z < -20 || x > W + 20 || z > W + 20) continue;
+      c.fillStyle = '#37e0ff'; c.globalAlpha = 0.6; c.fillRect(x - 7, z - 7, 14, 14); c.globalAlpha = 1; c.strokeStyle = '#37e0ff'; c.lineWidth = 2; c.strokeRect(x - 7, z - 7, 14, 14);
+      c.fillStyle = '#fff'; c.strokeStyle = '#000'; c.lineWidth = 3; c.strokeText('Research Bunker', x, z + 21); c.fillText('Research Bunker', x, z + 21);
     }
   }
   for (const cr of (G.cars ? G.cars.values() : [])) { const x = px(cr.x), z = pz(cr.z); if (x > 0 && z > 0 && x < W && z < W) { c.fillStyle = '#ddd'; c.fillRect(x - 2, z - 2, 4, 4); } }
@@ -9412,7 +9493,7 @@ function update(dt) {
   for (const a of G.actors.values()) { if (a.remote) updateRemote(a, dt); else if (a.bot) updateBot(a, dt); }
   fireTick(dt); bossSchedule(); bossHud(); bossNearCheck(); moonTick(dt); campTick(dt); sleepTick(dt); guiTick(); guideTick(dt); farmTick(dt); cartTick(dt); RoboticsSystem.update(dt); creativeTick(); ultraCull(dt); fTick();
   for (let i = G.later.length - 1; i >= 0; i--) if (T >= G.later[i].t) { const f = G.later.splice(i, 1)[0]; try { f.fn(); } catch (e) { /* level changed */ } }
-  svTick(dt); wreckTick(dt); torchTick(dt); zombieVoices(dt); ufoTick(dt); redTick(dt); updateNades(dt); updateRockets(dt); updateCrates(dt); itemsTick(dt); lootRoll(dt); updateHand(dt); carsTick(dt); fallersTick(dt); ghostTick();
+  svTick(dt); wreckTick(dt); torchTick(dt); genTick(dt); zombieVoices(dt); ufoTick(dt); redTick(dt); updateNades(dt); updateRockets(dt); updateCrates(dt); itemsTick(dt); lootRoll(dt); updateHand(dt); carsTick(dt); fallersTick(dt); ghostTick();
   if (G.bm && (!me.held || !isMat(me.held.k) || !me.alive)) bmClose(false);
   if (G.hand.f && !me.alive) G.hand.f = false;
   const ip = $('invPanel'); if (ip && ip.style.display === 'block' && ((G.itT = (G.itT || 0) + dt) > 0.4)) { G.itT = 0; renderInvPanel(); }
@@ -9870,6 +9951,7 @@ function baseNear(h) {
 }
 function startBloodMoon() { if (!G.moon) moonReset(); const m = G.moon; m.on = true; m.gap = 0; m.wave = T + 12; m.count = 0; moonSay('BLOOD MOON! Hordes are coming - stay alive until sunrise!'); }
 function moonWave() {
+  if (!isAuth()) return;
   const L = G.level, hs = [...G.actors.values()].filter((a) => !a.bot && !a.zmb && a.alive); if (!hs.length) return;
   let zs = 0; for (const a of G.actors.values()) if (a.zmb && a.alive && !(a.ai && a.ai.dormant)) zs++;
   const cap = Math.min(34, 20 + 4 * hs.length); if (zs >= cap) return;
@@ -10145,7 +10227,7 @@ function useWhistle(me) {
   if (isAuth()) blowWhistle(me); else if (hostId) P2P.send({ t: 'whistle' }, hostId);
 }
 function blowWhistle(who) {
-  const L = G.level; if (!L || G.gm !== 'world' || !who || T < (who.wsAt || 0)) return; who.wsAt = T + 5;
+  const L = G.level; if (!L || !isAuth() || G.gm !== 'world' || !who || T < (who.wsAt || 0)) return; who.wsAt = T + 5;
   const hidden = (s) => !L.hasLOS(who.x, who.y + 1.6, who.z, s.x, s.y + 1.2, s.z), behind = (s) => (s.x - who.x) * -Math.sin(who.yaw) + (s.z - who.z) * -Math.cos(who.yaw) < 0;
   let alive = 0; for (const z of G.actors.values()) if (z.zmb && z.alive && !(z.ai && z.ai.dormant)) alive++;
   const want = Math.max(0, Math.min(6 + Math.floor(Math.random() * 4), 36 - alive)); let made = 0;
@@ -10399,7 +10481,7 @@ function morningComes(hs) {
   for (const a of hs) { a.hp = a.maxHp; for (const k in a.part) a.part[k] = 0; a.slp = null; } G.morningUntil = T + 150;
   // they crept up in the night
   let total = [...G.actors.values()].filter((a) => a.zmb && a.alive).length;
-  for (const h of hs) for (let g = 0; g < 4; g++) {
+  if (isAuth()) for (const h of hs) for (let g = 0; g < 4; g++) {
     const s = G.level.freeSpotNear(h.x, h.z, 24, 48, 14, false); if (!s) continue;
     for (let i = 0; i < 3 && total < 90; i++, total++) { const z = spawnZombie({ x: s.x + i * 1.3, y: s.y, z: s.z }); if (z && z.ai) { z.ai.last = { x: h.x, z: h.z }; z.ai.chaseUntil = T + 25; } }
   }
@@ -10419,7 +10501,7 @@ function sleepPose(a) {
 const RAIL_DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]], CART_MAX = 24, CART_SPEED = 3.6, WALLISH = { wall: 1, window: 1, palisade: 1, barricade: 1, fence: 1 };
 function railGroup(x, y, z) { const g = new THREE.Group(); g.position.set(x, y, z); g.userData.sig = null; return g; }
 const rails = () => G.builds.filter((b) => b.k === 'rail');
-const railAt = (x, z, y) => G.builds.find((b) => b.k === 'rail' && Math.abs(b.x - x) < 0.2 && Math.abs(b.z - z) < 0.2 && Math.abs(b.y - y) < 1.7) || null;
+const railAt = (x, z, y) => G.builds.find((b) => b.k === 'rail' && Math.abs(b.x - x) < 0.2 && Math.abs(b.z - z) < 0.2 && Math.abs(b.y - y) < 3.3) || null;
 function railNear(x, y, z, r) { let best = null, bd = r; for (const b of rails()) { const d = Math.hypot(b.x - x, b.z - z) + Math.abs(b.y - y) * 0.3; if (d < bd) { bd = d; best = b; } } return best; }
 /** a wall between two squares breaks the track; a doorway lets it through */
 const walled = (ax, az, bx, bz, y) => G.builds.some((q) => WALLISH[q.k] && Math.abs(q.x - (ax + bx) / 2) < 0.2 && Math.abs(q.z - (az + bz) / 2) < 0.2 && Math.abs(q.y - y) < 1.5);
@@ -10910,7 +10992,14 @@ function robotApply(m, who) {
     if (R.m.size >= R_MAX) { for (const [k, n] of Object.entries(robotCost(bp))) { if (isMat(k)) spawnItem(k, x, z, { n, y: y + 1 }); else for (let i = 0; i < n; i++) spawnItem('p_' + k, x, z, { y: y + 1 }); } return; }
     addRobot('r' + Date.now().toString(36) + (R.n++), bp, x, y, z, { owner: who.id, ownerName: who.name, yaw: who.yaw + Math.PI });
   } else {
-    const e = R.m.get(m.id); if (!e || Math.hypot(e.x - who.x, e.z - who.z) > (m.op === 'mode' ? 60 : m.op === 'hurt' ? 200 : 7)) return;
+    const e = R.m.get(m.id);
+    if (e && m.op === 'carry') {
+      const x = +m.x, y = +m.y, z = +m.z; if (![x, y, z].every(Number.isFinite) || Math.hypot(x - who.x, z - who.z) > 8 || Math.abs(y - who.y) > 12 || (e.held && e.held !== who.id && T - (e.heldT || 0) < 2)) return;
+      e.x = e.tx = x; e.y = e.ty = y; e.z = e.tz = z; e.yaw = e.tyaw = Number.isFinite(+m.yw) ? +m.yw : e.yaw; e.v.x = e.v.y = e.v.z = 0; e.dest = null; e.moving = 0;
+      if (m.h) { e.held = who.id; e.heldT = T; } else { e.held = 0; e.home = { x, y, z }; e.target = null; }
+      R.sync = 0; return;
+    }
+    if (!e || Math.hypot(e.x - who.x, e.z - who.z) > (m.op === 'mode' ? 60 : m.op === 'hurt' ? 200 : 7)) return;
     if (m.op === 'mode') { if (!R_MODES.includes(m.mode) || e.st.still) return; e.mode = m.mode; e.home = { x: e.x, y: G.level.surfaceY(e.x, e.z), z: e.z }; if (!e.st.fly) e.home.y = e.y; e.dest = null; e.owner = who.id; e.ownerName = who.name; }
     else if (m.op === 'hurt') { if (e.ownerName && e.ownerName !== who.name) return; e.hp -= clamp(+m.d || 0, 1, 300); fx.sparks(e.x, e.y + 0.6, e.z, 0, 1, 0, 10); sound.play('imp_metal', { pos: { x: e.x, z: e.z }, vol: 0.8 }); if (e.hp <= 0) robotDestroy(e); }
     else if (m.op === 'fix') e.hp = Math.min(e.maxHp, e.hp + (m.mat === 'scrap' ? 60 : 30));
@@ -10935,31 +11024,47 @@ function robotLoad(d) {
   for (const q of (Array.isArray(d.robots) ? d.robots.slice(0, R_MAX) : [])) { if (!q || !Number.isFinite(q.x)) continue; const e = addRobot('r' + Date.now().toString(36) + (R.n++), q.bp, q.x, q.y, q.z, { yaw: q.yaw, hp: q.hp, mode: q.mode, ownerName: q.on, home: q.home }); if (e.items && Array.isArray(q.it)) e.items = q.it.slice(0, e.max).map(cleanEntry).filter(Boolean); }
 }
 /* ---- research bunkers out in the world: where the lab parts are ---- */
-const LAB_CELL = 140;
+const LAB_CELL = 230;
 function labHash(x, y, s) { let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(s | 0, 1442695041) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
 function labRng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+const labCache = new Map();
 function labSpot(cx, cz) {
+  const L = G.level; if (!L) return null; if (labCache.lv !== L) { labCache.clear(); labCache.lv = L; }
+  const k = cx + ',' + cz; if (!labCache.has(k)) labCache.set(k, labSpotRaw(cx, cz)); return labCache.get(k);
+}
+/** true when a 16 m footprint at (x,z) would touch a settlement, camp or the like (they get a margin) */
+function labBlocked(x, z) {
+  const L = G.level, i = Math.floor(x / CELL), j = Math.floor(z / CELL), m = 4;
+  if (L.settlementsNear && L.settlementsNear(i, j, m + 2).some((q) => i >= q.i0 - m && j >= q.j0 - m && i <= q.i0 + q.w + m && j <= q.j0 + q.h + m)) return true;
+  if (L.campAt) for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const c = L.campAt(Math.floor(x / (CH * CELL)) + a, Math.floor(z / (CH * CELL)) + b); if (c && Math.hypot(c.x - x, c.z - z) < 30) return true; }
+  return L.waterAt(x, z) || (L.mountainMask && L.mountainMask(x, z) > 0.4);
+}
+function labSpotRaw(cx, cz) {
   const L = G.level, R = labRng(labHash(cx, cz, L.seed + 917) * 4294967296), first = (cx === 0 && cz === 0);
-  if (!first && R() > 0.55) return null;
+  if (R() > (first ? 0.3 : 0.06)) return null;
   let best = null, bs = 1e9;
   for (let n = 0; n < 160; n++) {
     const a = R() * 6.28, r = 40 + R() * 45, x = onGrid(first ? Math.cos(a) * r : (cx + 0.15 + R() * 0.7) * LAB_CELL), z = onGrid(first ? Math.sin(a) * r : (cz + 0.15 + R() * 0.7) * LAB_CELL);
-    if (L.waterAt && L.waterAt(x, z)) continue;
+    if (labBlocked(x, z)) continue;
     const h = [[-3, -3], [3, -3], [-3, 3], [3, 3], [0, 0], [0, 4.5]].map(([i, j]) => L.terrainH(x + i, z + j)), door = h[5], top = Math.max(...h);
     const score = (top - Math.min(...h)) + Math.max(0, top - door - 0.4) * 3, spot = { key: cx + ',' + cz, x, z, y: Math.round((top - 0.08) * 100) / 100, step: Math.max(0, Math.round((top - door) * 100) / 100) };
     if (score < 0.4) return spot; if (score < bs) { bs = score; best = spot; }
   }
-  return first || bs < 1.4 ? best : null;
+  return bs < 1.4 ? best : null;
 }
 function labBuild(s) {
-  const y = s.y, g = new THREE.Group(), boxes = [], part = (w, h, d, c, x, py, z, solid = true) => { g.add(ibox(w, h, d, c, s.x + x, y + py, s.z + z)); if (solid) boxes.push({ x0: s.x + x - w / 2, x1: s.x + x + w / 2, z0: s.z + z - d / 2, z1: s.z + z + d / 2, y0: y + py - h / 2, y1: y + py + h / 2, type: 5 }); };
+  const y = s.y, g = new THREE.Group(), boxes = [], glows = [], part = (w, h, d, c, x, py, z, solid = true) => { const m = ibox(w, h, d, c, s.x + x, y + py, s.z + z); if (!solid) { g.add(m); return; } const n = boxes.length + (part.skip || 0), lk = 'lab:' + s.key + ':' + n; if (G.level.felled.has(lk)) { part.skip = (part.skip || 0) + 1; return; } g.add(m); boxes.push({ x0: s.x + x - w / 2, x1: s.x + x + w / 2, z0: s.z + z - d / 2, z1: s.z + z + d / 2, y0: y + py - h / 2, y1: y + py + h / 2, type: 5, labKey: lk, mesh: m }); };
   part(8, 1.6, 7, 0x59636b, 0, -0.68, 0);
   part(8, 3, 0.35, 0xd8e0e6, 0, 1.6, -3.35); part(0.35, 3, 7, 0xd8e0e6, -3.85, 1.6, 0); part(0.35, 3, 7, 0xd8e0e6, 3.85, 1.6, 0); part(2.6, 3, 0.35, 0xd8e0e6, -2.7, 1.6, 3.35); part(2.6, 3, 0.35, 0xd8e0e6, 2.7, 1.6, 3.35);
   part(8.3, 0.25, 7.3, 0x9fb0ba, 0, 3.22, 0); part(2.2, 0.9, 0.8, 0x6d7880, -2.4, 0.55, -2.6); part(1.2, 1.8, 0.8, 0x44505a, 2.9, 1.0, -2.6);
-  const glow = new THREE.MeshBasicMaterial({ color: 0x37e0ff }); for (const [w, h, d, x, py, z] of [[2.4, 0.12, 0.06, 0, 2.75, 3.56], [1.2, 0.7, 0.06, -2.4, 1.5, -3.14], [0.7, 0.08, 0.06, 2.9, 1.5, -2.17], [0.2, 2.6, 0.2, 3.4, 4.5, -2.9], [0.45, 0.45, 0.45, 3.4, 6.0, -2.9]]) { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), glow); m.position.set(s.x + x, y + py, s.z + z); g.add(m); }
+  const glow = new THREE.MeshBasicMaterial({ color: 0x37e0ff }); for (const [w, h, d, x, py, z] of [[2.4, 0.12, 0.06, 0, 2.75, 3.56], [1.2, 0.7, 0.06, -2.4, 1.5, -3.14], [0.7, 0.08, 0.06, 2.9, 1.5, -2.17], [0.2, 2.6, 0.2, 3.4, 4.5, -2.9], [0.45, 0.45, 0.45, 3.4, 6.0, -2.9]]) { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), glow); m.position.set(s.x + x, y + py, s.z + z); g.add(m); glows.push(m); }
   // steps up to the door when the ground in front is lower than the floor
   for (let i = 1, n = Math.min(8, Math.ceil((s.step || 0) / 0.4)); i <= n; i++) part(2.6, 1.6, 0.6, 0x6d7880, 0, -0.68 - i * 0.38, 3.5 + i * 0.55);
-  for (const b of boxes) G.level.addDyn(b); scene.add(g); return { ...s, mesh: g, boxes };
+  for (const b of boxes) G.level.addDyn(b); scene.add(g); return { ...s, mesh: g, boxes, glows };
+}
+/** a lab part was mined away (here or by another player) */
+function labBreakKey(key) {
+  for (const l of robotsOf().labs.values()) { const b = l.boxes.find((q) => q.labKey === key); if (!b) continue; G.level.removeDyn(b); l.mesh.remove(b.mesh); l.boxes.splice(l.boxes.indexOf(b), 1); if (key.endsWith(':1')) for (const gm of l.glows) gm.visible = false; }
 }
 function labDrop(l) { for (const b of l.boxes) l.level.removeDyn(b); scene.remove(l.mesh); }
 function labTick(dt) {
@@ -11036,9 +11141,10 @@ const RoboticsSystem = {
     if (me.held && isPart(me.held.k)) { gainPart(me.held.k.slice(2), me.held.n || 1); me.held = null; buildInventoryHUD(); }
     if (isAuth()) {
       const zeds = [...G.actors.values()].filter((a) => a.zmb && a.alive && !a.drop), people = [...G.actors.values()].filter((a) => !a.bot && !a.zmb);
-      for (const e of [...R.m.values()]) if (people.some((p) => Math.hypot(p.x - e.x, p.z - e.z) < 95) || e.mode === 'follow') robotThink(e, dt, zeds);
+      for (const e of R.m.values()) if (e.held && T - (e.heldT || 0) > 2) e.held = 0;
+      for (const e of [...R.m.values()]) if (!e.held && people.some((p) => Math.hypot(p.x - e.x, p.z - e.z) < 95) || e.mode === 'follow') robotThink(e, dt, zeds);
       if (G.role === 'host') { R.sync -= dt; R.full = (R.full || 0) - dt; if (R.sync <= 0) { R.sync = R.m.size ? 0.15 : 2; const full = R.full <= 0; if (full) R.full = 2; P2P.send({ t: 'robs', l: [...R.m.values()].map((e) => rWire(e, full)) }); } }
-    } else for (const e of R.m.values()) { const k = Math.min(1, dt * 10); if (Math.hypot(e.tx - e.x, e.tz - e.z) > 6) { e.x = e.tx; e.y = e.ty; e.z = e.tz; } else { e.x += (e.tx - e.x) * k; e.y += (e.ty - e.y) * k; e.z += (e.tz - e.z) * k; } e.yaw += angDiff(e.yaw, e.tyaw) * k; if (e.taim != null) e.aim += angDiff(e.aim, e.taim) * k; }
+    } else for (const e of R.m.values()) { if (G.hand.rob === e) continue; const k = Math.min(1, dt * 10); if (Math.hypot(e.tx - e.x, e.tz - e.z) > 6) { e.x = e.tx; e.y = e.ty; e.z = e.tz; } else { e.x += (e.tx - e.x) * k; e.y += (e.ty - e.y) * k; e.z += (e.tz - e.z) * k; } e.yaw += angDiff(e.yaw, e.tyaw) * k; if (e.taim != null) e.aim += angDiff(e.aim, e.taim) * k; }
     for (const e of R.m.values()) e.place(dt);
     robotEffects(dt); RobotBuilderUI.hud();
   },
@@ -11225,7 +11331,7 @@ function ultraCull(dt) {
 }
 if (cfg.ultra) ultraApply();
 
-const USABLE = { door: 1, chest: 1, bed: 1, bench: 1 }, CHEST_MAX = 32;
+const USABLE = { door: 1, chest: 1, bed: 1, bench: 1, gen: 1 }, CHEST_MAX = 32;
 function dressBuild(bd) {
   const alongX = bd.d % 2 === 0, part = (w, h, dd, col, x, y, z) => { const m = new THREE.Mesh(new THREE.BoxGeometry(alongX ? w : dd, h, alongX ? dd : w), imat(col)); m.position.set(bd.x + (alongX ? x : z), bd.y + y, bd.z + (alongX ? z : x)); bd.mesh.add(m); return m; };
   if (bd.k === 'door') {
@@ -11586,7 +11692,7 @@ function spillChest(b) { if (b.k !== 'chest' || !isAuth() || !b.items) return; f
 const buildExtra = (b) => ({ bh: b.bh || undefined, op: b.open ? 1 : undefined, it: b.items && b.items.length ? b.items : undefined });
 function applyExtra(b, q) { if (!b || !q) return; if (q.bh) b.bh = q.bh | 0; if (b.k === 'chest' && Array.isArray(q.it)) b.items = q.it.slice(0, CHEST_MAX).map(cleanEntry).filter(Boolean); if (q.op) setDoor(b, true); }
 
-window.__game = { clickTrigger: () => { trigger = true; }, driveStep, spawnCar, enterCar, punchGround, mineSwing, useHeld, crSpawnAt, plantHeld, stowHeld, sortBag, farmOf, applySnap, fireRay, robotSend, CreativeUI, ultraApply, existingFarm, farmOf, cfg, RoboticsSystem, RobotBuilderUI, robotList, buildRobotMesh, cleanBlueprint, robotStats, robotCost, robotApply, robotSave, pouch, gainPart, spendMat, labSpot, aimedRobot, cartList, cartApply, cartClear, makeCartSave: () => cartSave(), rayRail: () => aimedRail(G.me), startBloodMoon, spawnSurvivor, spawnBoss, igniteAt, ACH, achStat, achData: () => achData, svSave, svIdx, svGet, endMatch, applyGfx, cfg, startSP, spawnZombie, launchRocket, rocketBoom, stepSurf, ZK, makeBuild, pieceBoxes, mineSwing, addMat, PIECES, WEAPONS, selectWeapon, fx, WX, wxKind, chatShow, sendChat, openChat, closeChat, toggleMap, drawMap, useHeld, takeHeld, TRK_KEYS, rebuildRig, lookOf, cleanText, SKINS, killActor, grabItem, hitActor, fireRay, ufoExplode, ufoSync, ufoDamage, throwEbomb, canHurt, sound, hitBuild, impactFx, spawnZombie, zvoice, G, cfg, save, UPS, buyUpgrade, award, openShop, openSettings, applyCfg, renderSettings, fx, MP, P2P, CG, selectWeapon, selectSlot, createRoom, joinRoom, quickPlay, startSP, balanceBots, humans, shootOnce, startReload, bloodAt, damageActor, killActor, onNet, setPaused, showPanel, showTitle, setTrigger: (v) => { trigger = v; }, getT: () => T, keys, spawnItem, dropCurrent, useHeld, takeHeld, handRelease, itemsTick, dropLoot, spawnZombie, spawnAlly, balanceParty, playOpen, spawnCar, enterCar, exitCar, felTree, chopTree, punchGround, digCellNet, climbTick, zClimb, placeBuild, ghostSet, ghostTick, makeBuild, addLog, logSwing, bmOpen, bmMove, bmClose, IK };
+window.__game = { makeBuild, genFuel, genTick, labBreakKey, clickTrigger: () => { trigger = true; }, driveStep, spawnCar, enterCar, punchGround, mineSwing, useHeld, crSpawnAt, plantHeld, stowHeld, sortBag, farmOf, applySnap, fireRay, robotSend, CreativeUI, ultraApply, existingFarm, farmOf, cfg, RoboticsSystem, RobotBuilderUI, robotList, buildRobotMesh, cleanBlueprint, robotStats, robotCost, robotApply, robotSave, pouch, gainPart, spendMat, labSpot, aimedRobot, cartList, cartApply, cartClear, makeCartSave: () => cartSave(), rayRail: () => aimedRail(G.me), startBloodMoon, spawnSurvivor, spawnBoss, igniteAt, ACH, achStat, achData: () => achData, svSave, svIdx, svGet, endMatch, applyGfx, cfg, startSP, spawnZombie, launchRocket, rocketBoom, stepSurf, ZK, makeBuild, pieceBoxes, mineSwing, addMat, PIECES, WEAPONS, selectWeapon, fx, WX, wxKind, chatShow, sendChat, openChat, closeChat, toggleMap, drawMap, useHeld, takeHeld, TRK_KEYS, rebuildRig, lookOf, cleanText, SKINS, killActor, grabItem, hitActor, fireRay, ufoExplode, ufoSync, ufoDamage, throwEbomb, canHurt, sound, hitBuild, impactFx, spawnZombie, zvoice, G, cfg, save, UPS, buyUpgrade, award, openShop, openSettings, applyCfg, renderSettings, fx, MP, P2P, CG, selectWeapon, selectSlot, createRoom, joinRoom, quickPlay, startSP, balanceBots, humans, shootOnce, startReload, bloodAt, damageActor, killActor, onNet, setPaused, showPanel, showTitle, setTrigger: (v) => { trigger = v; }, getT: () => T, keys, spawnItem, dropCurrent, useHeld, takeHeld, handRelease, itemsTick, dropLoot, spawnZombie, spawnAlly, balanceParty, playOpen, spawnCar, enterCar, exitCar, felTree, chopTree, punchGround, digCellNet, climbTick, zClimb, placeBuild, ghostSet, ghostTick, makeBuild, addLog, logSwing, bmOpen, bmMove, bmClose, IK };
 
 window.addEventListener('pointerdown', () => sound.init(), { once: true });          // audio needs a user gesture
 document.addEventListener('visibilitychange', () => { const c = sound.ctx; if (!c || !c.suspend) return; (document.hidden ? c.suspend() : c.resume()).catch(() => {}); });
