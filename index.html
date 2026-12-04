@@ -498,6 +498,7 @@ window.addEventListener('unhandledrejection',function(e){if(!window.__booted)sho
     <button id="btnSolo" class="playbtn" style="font-size:.55em;margin-top:8px;opacity:.9">SOLO &mdash; no teammates</button>
     <button id="btnHardcore" class="playbtn" style="font-size:.55em;margin-top:8px;opacity:.9">HARDCORE &mdash; one life only</button>
     <button id="btnCreative" class="playbtn" style="font-size:.55em;margin-top:8px;opacity:.9">CREATIVE &mdash; fly, unlimited everything</button>
+    <button id="btnTitleAlien" class="playbtn" style="font-size:.55em;margin-top:8px;opacity:.9">ALIEN INVASION &mdash; beat the Alien King</button>
     <button id="btnTitleTDM" class="playbtn" style="font-size:.5em;margin-top:8px;opacity:.85;background:#1f4a7a">TEAM DEATHMATCH &mdash; bonus game</button>
     <button id="btnTut" class="playbtn" style="font-size:.5em;margin-top:8px;background:#1f8a35">TUTORIAL &mdash; learn everything</button>
     <div class="tabrow">
@@ -544,7 +545,7 @@ body:has(#title.hideui) #xpBar,body:has(#title.hideui) #achWrap{display:none!imp
       </div>
       <div class="box gp sm" id="lobbyBox">
         <h3>Multiplayer (up to 6)</h3>
-        <div class="row"><label>Mode</label><select id="selRoomMode"><option value="coop">Survival</option><option value="solo">Survival, no AI teammates</option><option value="hc">Hardcore (one life)</option><option value="tdm">Team Deathmatch</option><option value="tut">Tutorial, together</option></select></div>
+        <div class="row"><label>Mode</label><select id="selRoomMode"><option value="coop">Survival</option><option value="solo">Survival, no AI teammates</option><option value="hc">Hardcore (one life)</option><option value="alien">Alien Invasion (beat the Alien King)</option><option value="tdm">Team Deathmatch</option><option value="tut">Tutorial, together</option></select></div>
         <div class="row"><button id="btnOpen" style="flex:1;background:#7a1d12;color:#fff">Open World — PvP, endless (every player hosts)</button></div>
         <div class="row"><button class="primary" id="btnQuick" style="flex:1">Quick play</button><button id="btnCreate" style="flex:1">Create room</button></div>
         <div class="row"><label style="flex-basis:auto"><input type="checkbox" id="chkPublic" checked style="width:auto"> Public (list in browser)</label></div>
@@ -3497,6 +3498,7 @@ const ZLOOK = {   // zombie kinds look different: regular = rotten green, runner
   s: { shirt: 0x4b4d56, pants: 0x1c1f24, skin: 0x9aa59c, hair: 0x3a3a3a, sx: 1.22, sy: 1.04 },
   v: { shirt: 0x3d3023, pants: 0x2b2218, skin: 0x68743f, hair: 0x120e08, sx: 1, sy: 0.9 },
   F: { shirt: 0x4d5a2c, pants: 0x3a421f, skin: 0x93a382, hair: 0x232b14, sx: 1.02, sy: 1.05 },   // the Faller: a dead officer in olive uniform
+  A: { shirt: 0x6f7a80, pants: 0x4d575c, skin: 0x9fb0a6, hair: 0x15181a, sx: 0.92, sy: 1.12 },   // grey alien
   M: { shirt: 0x3a1f2e, pants: 0x1d1420, skin: 0x8a5f7a, hair: 0x14080c, sx: 2.7, sy: 2.4 },   // the mutant boss
   c: { shirt: 0xf2cc0c, pants: 0x2a2622, skin: 0x93a27a, hair: 0x17130c, sx: 0.68, sy: 1.05 },   // climber: skinny, yellow shirt
   j: { shirt: 0x2e2e34, pants: 0x1c1c20, skin: 0xaeb39a, hair: 0x0c0c0c, sx: 0.74, sy: 1.1 },   // jumper: gaunt and grey
@@ -4500,13 +4502,13 @@ buildInventoryHUD();
 /* ================================================================== */
 /* Level / navigation                                                  */
 /* ================================================================== */
-const MP_LABEL = { cr: 'Creative', coop: 'Survival', solo: 'No AI', hc: 'Hardcore', tdm: 'TDM', tut: 'Tutorial' };
-const mpLabel = () => MP_LABEL[G.gm === 'tdm' ? 'tdm' : G.gm !== 'world' ? '' : G.spec && G.spec.tut ? 'tut' : G.hc ? 'hc' : G.cr ? 'cr' : G.solo ? 'solo' : 'coop'] || MODES[G.gm].short;
+const MP_LABEL = { alien: 'Alien Invasion', cr: 'Creative', coop: 'Survival', solo: 'No AI', hc: 'Hardcore', tdm: 'TDM', tut: 'Tutorial' };
+const mpLabel = () => MP_LABEL[G.gm === 'tdm' ? 'tdm' : G.gm !== 'world' ? '' : G.spec && G.spec.tut ? 'tut' : G.alien ? 'alien' : G.hc ? 'hc' : G.cr ? 'cr' : G.solo ? 'solo' : 'coop'] || MODES[G.gm].short;
 /** what the Create room / Quick play buttons should start */
 function mpSpec() {
   const v = $('selRoomMode').value;
   if (v === 'tdm') return { gm: 'tdm', idx: +$('selMap').value || 0 };
-  return { ...curSpec(), solo: v === 'solo' || v === 'tut', hc: v === 'hc', tut: v === 'tut' };
+  return { ...curSpec(), solo: v === 'solo' || v === 'tut', hc: v === 'hc', tut: v === 'tut', alien: v === 'alien', noSave: v === 'alien' };
 }
 function loadLevel(spec, wopts) {
   G.fires = []; G.burnt = new Map(); G.bossNext = 0; G.bossSeen = 0; G.moon = null; G.blood = 0; G.strandNext = 0; G.chestOpen = null;
@@ -4528,6 +4530,7 @@ function loadLevel(spec, wopts) {
   G.gm = spec && MODES[spec.gm] ? spec.gm : 'tdm'; G.spec = spec || { idx: 0 }; G.inf = null; G.roundOver = false; G.infW = 0; G.infZ = 0;
   setText('modeTag', MODES[G.gm].short + ' · ' + m.name);
   if (isAuth() && G.gm === 'inf') initInf();
+  if (G.gm === 'world' && spec && spec.alien) alienInit(); else alienClear();
 }
 
 /* ================================================================== */
@@ -4871,6 +4874,7 @@ function fireRay(sh, ox, oy, oz, dx, dy, dz, wid, opt) {
   let robE = null;
   if (sh && sh.local && G.rob && G.gm === 'world') for (const e of robotList()) { if (e.ownerName && e.ownerName !== sh.name) continue; const t = rayAabb(ox, oy, oz, dx, dy, dz, e.x - 0.6, e.y - 0.05, e.z - 0.6, e.x + 0.6, e.y + e.mesh.userData.robot.top + 0.4, e.z + 0.6); if (t >= 0 && t < tMax) { tMax = t; best = null; robE = e; } }
   let ufoT = -1; if (G.ufo && !melee0(wid)) { const t = raySph(ox, oy, oz, dx, dy, dz, G.ufo.x, G.ufo.y, G.ufo.z, 17.5); if (t > 0 && t < tMax) { tMax = t; best = null; ufoT = t; } }
+  let kingT = -1; if (G.king && G.king.alive && G.king.aggro !== undefined) { const t = raySph(ox, oy, oz, dx, dy, dz, G.king.x, G.king.y + 3.2, G.king.z, 5.2); if (t > 0 && t < tMax) { tMax = t; best = null; ufoT = -1; robE = null; kingT = t; } }
   if (!melee0(wid) || true) { // shots also strike dead bodies lying around: wound, spray, shove
     const rh = ragdolls.rayHit(ox, oy, oz, dx, dy, dz, Math.min(tMax, w.range));
     if (rh && (!best || rh.t < tMax)) {
@@ -4882,9 +4886,10 @@ function fireRay(sh, ox, oy, oz, dx, dy, dz, wid, opt) {
   const hx = ox + dx * tMax, hy = oy + dy * tMax, hz = oz + dz * tMax;
   if (best) onActorHit(sh, best, zone, wid, opt, tMax, [dx, dy, dz], hx, hy, hz);
   else if (robE) robotSend({ op: 'hurt', id: robE.id, d: Math.max(6, Math.min(300, (w.dmg || 6) * (w.pellets || 1))) });
+  else if (kingT > 0) kingImpact(sh, wid, opt, hx, hy, hz, dx, dy, dz);
   else if (ufoT > 0) ufoImpact(sh, wid, opt, hx, hy, hz, dx, dy, dz);
   else if (wh) impactFx(hx, hy, hz, wh.box, opt.quiet);
-  return { t: tMax, hit: !!best || ufoT > 0 || !!robE, wall: !!wh && !best && ufoT < 0 && !robE };
+  return { t: tMax, hit: !!best || ufoT > 0 || kingT > 0 || !!robE, wall: !!wh && !best && ufoT < 0 && kingT < 0 && !robE };
 }
 
 function onActorHit(sh, v, zone, wid, opt, dist, dir, px, py, pz) {
@@ -5878,14 +5883,25 @@ function restartMatch(why) {
   showMsg(why || 'New round', 2000);
 }
 function initInf() { G.inf = { wave: 0, left: 0, maxAlive: 8, nextSpawn: 0, nextWave: T + 4, cleared: false, ping: 0, track: 0 }; }
-const ZK = { w: { name: 'Zombie', spd: 1.0, hp: 1 }, r: { name: 'Runner', spd: 1.8, hp: 0.65 }, s: { name: 'Shambler', spd: 0.5, hp: 1.9 }, v: { name: 'Crawler', spd: 0.25, hp: 1.3 }, j: { name: 'Jumper', spd: 1.3, hp: 0.5 }, c: { name: 'Climber', spd: 0.85, hp: 0.7 }, M: { name: 'Mutant Zombie', spd: 1, hp: 1 }, F: { name: 'Faller', spd: 1.25, hp: 1 } };
+const ZK = { w: { name: 'Zombie', spd: 1.0, hp: 1 }, r: { name: 'Runner', spd: 1.8, hp: 0.65 }, s: { name: 'Shambler', spd: 0.5, hp: 1.9 }, v: { name: 'Crawler', spd: 0.25, hp: 1.3 }, j: { name: 'Jumper', spd: 1.3, hp: 0.5 }, c: { name: 'Climber', spd: 0.85, hp: 0.7 }, M: { name: 'Mutant Zombie', spd: 1, hp: 1 }, A: { name: 'Alien', spd: 1.2, hp: 1 }, F: { name: 'Faller', spd: 1.25, hp: 1 } };
 function pickKind() { if (Math.random() < 0.012) return 'j'; if (Math.random() < 0.09) return 'c'; const r = Math.random(); return r < 0.4 ? 'w' : r < 0.55 ? 'r' : r < 0.78 ? 's' : 'v'; }
+/** zombies never appear within 10 m of a placed torch: push the point out to just beyond that radius */
+function torchClear(x, z) {
+  for (let n = 0; n < 4; n++) {
+    let hit = null; for (const b of G.builds) if (b.k === 'torch' && Math.hypot(b.x - x, b.z - z) < 10) { hit = b; break; }
+    if (!hit) break;
+    const dx = x - hit.x, dz = z - hit.z, d = Math.hypot(dx, dz) || 1; x = hit.x + (dx / d) * 10.6; z = hit.z + (dz / d) * 10.6;
+  }
+  return [x, z];
+}
 function spawnZombie(spot, o = {}) {
+  if (spot && G.builds.length && G.level && G.level.surfaceY) { const [x, z] = torchClear(spot.x, spot.z); if (x !== spot.x || z !== spot.z) spot = { ...spot, x, z, y: G.level.surfaceY(x, z) }; }
   const I = G.inf, kind = o.kind || (spot ? pickKind() : 'w'), K = ZK[kind];
   const a = makeActor({ id: 'z' + G.botN, name: K.name, team: 1, bot: true, zmb: true, zk: kind }); G.botN++; a.zk = kind;
   if (spot) { a.spawnAt = spot; a.maxHp = Math.round(Math.min(220, 50 + Math.hypot(spot.x, spot.z) / 14) * K.hp); a.ai = makeAI(0.5); }
   else { a.maxHp = Math.min(300, 55 + I.wave * 12); a.ai = makeAI(clamp(0.45 + I.wave * 0.03, 0.3, 0.9)); }
   respawn(a);
+  if (G.builds.length && G.level && G.level.surfaceY) { const [x, z] = torchClear(a.x, a.z); if (x !== a.x || z !== a.z) { a.x = a.tx = x; a.z = a.tz = z; a.y = a.ty = G.level.surfaceY(x, z); } }
   if (Math.random() < 0.34) { const l = ['armL', 'armR', 'legL', 'legR'][Math.floor(Math.random() * 4)]; a.sev |= LIMB_BIT[l]; if (Math.random() < 0.15) a.sev |= LIMB_BIT[['armL', 'armR'][Math.floor(Math.random() * 2)]]; }   // some start missing parts
   if (o.dormant) { a.ai.dormant = true; a.dormant = true; a.crouching = true; a.yaw = Math.random() * 6.28; }
   if (o.buried) { a.buried = true; a.emerge = 0; a.ai.dormant = true; a.dormant = true; }
@@ -5913,7 +5929,7 @@ function worldTick(dt) {
   if (G.gm !== 'world' || !G.level || !G.level.freeSpotNear) return;
   const L = G.level, hs = [...G.actors.values()].filter((a) => !a.bot && !a.remote || (a.peer && a.alive));
   L.update(hs.map((a) => ({ x: a.x, z: a.z })), 1);
-  if (!isAuth() || G.tut) return;
+  if (!isAuth() || G.tut || (G.alien && G.me && G.me.y > SHIP.y - 20)) return;
   const W = G.wz || (G.wz = { next: T + 30, track: 0, pt: 0, pockets: new Map() }), alive = hs.filter((a) => a.alive);
   const zs = [...G.actors.values()].filter((a) => a.zmb);
   const nearest = (x, z) => { let md = 1e9; for (const h of alive) md = Math.min(md, Math.hypot(h.x - x, h.z - z)); return md; };
@@ -6037,7 +6053,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const myName = () => (G.cgName || $('inpName').value || 'Player').trim().slice(0, 16) || 'Player';
 const getActor = (id) => G.actors.get(id);
 const humans = () => [...G.actors.values()].filter((a) => !a.bot);
-const specOf = () => { const b = MP.spec && MP.spec.custom ? { custom: MP.spec.custom } : { idx: (MP.spec && MP.spec.idx) | 0 }; if (MP.spec && MP.spec.gm && MODES[MP.spec.gm]) b.gm = MP.spec.gm; if (MP.spec && MP.spec.seed) b.seed = MP.spec.seed | 0; if (MP.spec && MP.spec.pvp) b.pvp = 1; for (const k of ['solo', 'hc', 'tut']) if (MP.spec && MP.spec[k]) b[k] = 1; return b; };
+const specOf = () => { const b = MP.spec && MP.spec.custom ? { custom: MP.spec.custom } : { idx: (MP.spec && MP.spec.idx) | 0 }; if (MP.spec && MP.spec.gm && MODES[MP.spec.gm]) b.gm = MP.spec.gm; if (MP.spec && MP.spec.seed) b.seed = MP.spec.seed | 0; if (MP.spec && MP.spec.pvp) b.pvp = 1; for (const k of ['solo', 'hc', 'tut', 'alien']) if (MP.spec && MP.spec[k]) b[k] = 1; return b; };
 
 const joinMsg = () => ({ t: 'join', name: myName(), sk: mySkin, ho: MP.handoff || undefined, fr: MP.fresh > performance.now() ? 1 : undefined, re: MP.keep && G.me && G.me.alive ? 1 : undefined });
 function inviteURL(code) {
@@ -6108,7 +6124,7 @@ async function ensureP2P() {
 async function createRoom(pub, spec, code) {
   if (!(await ensureP2P())) return false;
   endMatch(); sound.init();
-  const q = spec || {}; MP.code = code || makeCode(); MP.pub = !!pub; MP.spec = q.gm === 'tdm' ? { gm: 'tdm', idx: q.idx | 0 } : { gm: 'world', seed: q.tut ? 7 : q.seed || 1 + Math.floor(Math.random() * 2147483000), pvp: q.pvp ? 1 : 0, solo: q.solo ? 1 : 0, hc: q.hc ? 1 : 0, tut: q.tut ? 1 : 0 }; MP.welcomed = true; G.tod = 0.12;
+  const q = spec || {}; MP.code = code || makeCode(); MP.pub = !!pub; MP.spec = q.gm === 'tdm' ? { gm: 'tdm', idx: q.idx | 0 } : { gm: 'world', seed: q.tut ? 7 : q.seed || 1 + Math.floor(Math.random() * 2147483000), pvp: q.pvp ? 1 : 0, solo: q.solo ? 1 : 0, hc: q.hc ? 1 : 0, tut: q.tut ? 1 : 0, alien: q.alien ? 1 : 0 }; MP.welcomed = true; G.tod = 0.12;
   G.role = 'host'; G.mp = true; myId = P2P.selfId; hostId = myId; G.skill = +$('selDiff').value || 0.6;
   loadLevel(specOf());
   MP.roomName = (myName() + "'s room").slice(0, 24);
@@ -6331,6 +6347,7 @@ function onNet(m, from) {
       if (m.map && m.map.tut) tutSetup(true);
       enterPlay(); showMsg('Joined room ' + MP.code, 2500); break;
     }
+    case 'alst': case 'alq': case 'kh': case 'king': case 'kp': case 'kingx': alienNet(m, from); break;
     case 'full': if (MP.open && MP.region && (MP.probe || (G.role === 'client' && !MP.welcomed))) { P2P.leaveGame(); enterRegion([MP.region.rx, MP.region.rz], MP.region.shard + 1); break; } setMpStatus('Room is full (6/6)', true); if (G.role === 'client' && !MP.welcomed) { clearInterval(MP.joinTimer); leaveRoom(); } break;
     case 'sync': {
       if (G.role !== 'host' || MP.probe || !G.level) break;
@@ -7820,7 +7837,7 @@ function bmClose(commit) { const b = G.bm; if (!b) return; G.bm = null; $('build
 /* ================================================================== */
 /* Match lifecycle                                                     */
 /* ================================================================== */
-function endMatch() { try { svSave(); } catch (e) { /* ignore */ } try { unhostWorld(); } catch (e) { console.warn('unhost', e); } G.save = null; G.svT = 0; G.afk = null; G.tp = false; G.tut = null; $('tutBox').style.display = 'none'; guideStop(); farmClear(); cartClear(); robotsClear(); G.parts = {}; if (typeof mapOn !== 'undefined' && mapOn) toggleMap(false); if (chatOpen) closeChat(false);
+function endMatch() { try { alienClear(); } catch (e) { /* none */ } try { svSave(); } catch (e) { /* ignore */ } try { unhostWorld(); } catch (e) { console.warn('unhost', e); } G.save = null; G.svT = 0; G.afk = null; G.tp = false; G.tut = null; $('tutBox').style.display = 'none'; guideStop(); farmClear(); cartClear(); robotsClear(); G.parts = {}; if (typeof mapOn !== 'undefined' && mapOn) toggleMap(false); if (chatOpen) closeChat(false);
   leaveRoom();
   for (const a of [...G.actors.values()]) removeActor(a);
   clearItems(); clearCars(); for (const f of G.fallers) scene.remove(f.g); G.fallers.length = 0; for (const b of G.builds) scene.remove(b.mesh); G.builds.length = 0; G.bm = null; ghostClear(); if ($('buildMenu')) $('buildMenu').style.display = 'none'; G.hand.f = false; G.hand.using = false; G.demo = null; clearWreck(); G.me = null; clearNades(); ragdolls.clear(); fx.clear(); G.later.length = 0;
@@ -7899,7 +7916,7 @@ window.addEventListener('pagehide', () => { try { svSave(); } catch (e) { /* ign
 function startSP(spec) {
   endMatch(); sound.init(); const bonus = spec && spec.gm === 'tdm';
   const sv = !bonus && spec && spec.saveId ? svGet(spec.saveId) : null, noSave = !!(spec && spec.noSave);
-  if (!bonus) { spec = { gm: 'world', hc: sv ? !!sv.hc : !!(spec && spec.hc), cr: sv ? !!sv.cr : !!(spec && spec.cr), solo: sv ? !!sv.solo : !!(spec && spec.solo), seed: sv ? sv.seed : (spec && spec.seed) || 1 + Math.floor(Math.random() * 2147483000) }; G.tod = sv && sv.tod != null ? sv.tod : 0.12;
+  if (!bonus) { spec = { gm: 'world', hc: sv ? !!sv.hc : !!(spec && spec.hc), alien: !sv && !!(spec && spec.alien), cr: sv ? !!sv.cr : !!(spec && spec.cr), solo: sv ? !!sv.solo : !!(spec && spec.solo), seed: sv ? sv.seed : (spec && spec.seed) || 1 + Math.floor(Math.random() * 2147483000) }; G.tod = sv && sv.tod != null ? sv.tod : 0.12;
     G.save = noSave ? null : sv ? { id: sv.id, name: sv.name } : { id: 'w' + Date.now(), name: (spec.cr ? 'Creative ' : spec.hc ? 'Hardcore ' : 'World ') + (svIdx().filter((x) => !x.mp).length + 1) }; } else G.save = null;
   G.role = 'sp'; G.mp = false; myId = 0; G.skill = +$('selDiff').value || 0.6;
   loadLevel(spec);
@@ -8365,7 +8382,7 @@ applyCfg(); updateCoinUI();
 
 const curSpec = () => ({ gm: 'world', idx: 0, seed: 1 + Math.floor(Math.random() * 2147483000) });
 const curSpecOld = () => { const v = $('selMap').value, gm = $('selMode').value; if (gm === 'world') return { gm, idx: 0, seed: 1 + Math.floor(Math.random() * 2147483000) }; return v === 'custom' && G.editorMap ? { custom: G.editorMap, gm } : { idx: +v || 0, gm }; };
-const SP_TEXT = { coop: 'Start singleplayer', solo: 'Play alone, no teammates', hc: 'Play Hardcore alone', tdm: 'Play Team Deathmatch vs bots', tut: 'Play the tutorial alone' };
+const SP_TEXT = { alien: 'Start Alien Invasion', coop: 'Start singleplayer', solo: 'Play alone, no teammates', hc: 'Play Hardcore alone', tdm: 'Play Team Deathmatch vs bots', tut: 'Play the tutorial alone' };
 function modeLabels() {
   const v = $('selRoomMode').value; $('rowMap').style.display = v === 'tdm' ? 'flex' : 'none';
   $('btnStartSP').textContent = G.tdmPanel && v === 'tdm' ? 'Start Team Deathmatch' : SP_TEXT[v];
@@ -8381,6 +8398,7 @@ $('btnTitleTDM').addEventListener('click', () => {
   G.tdmPanel = true; $('selMode').value = 'tdm'; showPanel(); $('rowMap').style.display = 'flex'; $('lobbyBox').style.display = ''; $('selRoomMode').value = 'tdm'; modeLabels();
   $('menuSub').textContent = 'Team Deathmatch \u00b7 bonus game \u00b7 all guns unlocked';
 });
+$('btnTitleAlien').addEventListener('click', () => playGame(false, false, false, true));
 let introSeen = false;
 /* ---- the cast: the same people in the story, on the plane and in your party ---- */
 const CAST_NAMES = ['Ava', 'Nina', 'Rosa', 'Priya', 'Tess', 'Ivy', 'Dana', 'Lena', 'Sam', 'Diego', 'Owen', 'Kenji', 'Malik', 'Victor', 'Noah', 'Eli'];
@@ -8661,9 +8679,9 @@ function playStory(begin) {
     playCrash(() => { $('hud').style.visibility = ''; G.afk = null; clickToPlay(); });
   });
 }
-function playGame(solo, hc, cr) {
+function playGame(solo, hc, cr, alien) {
   sound.init(); pendingCast = newCast();
-  const go = () => { startSP({ ...curSpec(), solo, hc, cr }); try { if (G.cr) setTimeout(() => showMsg('Creative: double-tap Space to fly, Y for items and spawning', 6000), 800); if (G.gm === 'world' && !G.mp && !G.cr) crashSite(); } catch (e) { console.warn('crash site', e); } };
+  const go = () => { try { startSP({ ...curSpec(), solo, hc, cr, alien: !!alien, noSave: !!alien }); } catch (e) { console.error(e); try { quitToMenu(); } catch (e2) { /* ignore */ } hcNote('Could not start: ' + (e && e.message) + ' @ ' + String((e && e.stack) || '').split('\n')[1]); return; } try { if (G.cr) setTimeout(() => showMsg('Creative: double-tap Space to fly, Y for items and spawning', 6000), 800); if (G.gm === 'world' && !G.mp && !G.cr) crashSite(); } catch (e) { console.warn('crash site', e); } };
   if (introSeen) { go(); return; }
   storyCast = solo ? [] : pendingCast.map((sk) => ({ sk, n: skinOf(sk).n }));
   playStory(() => { if (G.mp || MP.joining) return false; go(); return true; });
@@ -9135,6 +9153,11 @@ function drawMap(dt) {
       c.fillStyle = '#fff'; c.strokeStyle = '#000'; c.lineWidth = 3; c.strokeText('Research Bunker', x, z + 21); c.fillText('Research Bunker', x, z + 21);
     }
   }
+  if (G.alien && me.y < SHIP.y - 20) {   // alien outposts and the teleporter
+    c.font = 'bold 12px sans-serif'; c.textAlign = 'center';
+    for (const o of G.alien.sites) { const x = px(o.x), z = pz(o.z), got = G.alien.looted.has(o.i); if (x < -20 || z < -20 || x > W + 20 || z > W + 20) continue; c.fillStyle = got ? '#5b4a7a' : '#b455ff'; c.globalAlpha = 0.7; c.fillRect(x - 8, z - 8, 16, 16); c.globalAlpha = 1; c.strokeStyle = got ? '#8a7aa8' : '#e0b3ff'; c.lineWidth = 2; c.strokeRect(x - 8, z - 8, 16, 16); const t = got ? 'Alien Outpost (empty)' : 'Alien Outpost'; c.fillStyle = '#fff'; c.strokeStyle = '#000'; c.lineWidth = 3; c.strokeText(t, x, z + 22); c.fillText(t, x, z + 22); }
+    if (G.alien.tele) { const x = px(G.alien.tele.x), z = pz(G.alien.tele.z); c.fillStyle = '#37c8ff'; c.beginPath(); c.arc(x, z, 8, 0, 6.283); c.fill(); c.strokeStyle = '#000'; c.lineWidth = 2; c.stroke(); c.fillStyle = '#fff'; c.strokeStyle = '#000'; c.lineWidth = 3; c.strokeText('Teleporter', x, z + 22); c.fillText('Teleporter', x, z + 22); }
+  }
   for (const cr of (G.cars ? G.cars.values() : [])) { const x = px(cr.x), z = pz(cr.z); if (x > 0 && z > 0 && x < W && z < W) { c.fillStyle = '#ddd'; c.fillRect(x - 2, z - 2, 4, 4); } }
   for (const a of G.actors.values()) {
     if (a.zmb || a.bot || !a.alive || a === me || a.local) continue;
@@ -9456,6 +9479,7 @@ function updateHUD(dt) {
   } else if (G.dmgT <= 0) $('dmgdir').style.opacity = 0;
   let ct = 0, tt = 0; for (const a of G.actors.values()) { if (a.team === 0) ct += a.kills; else tt += a.kills; }
   if (G.gm === 'inf') { setText('scCT', 'WAVE ' + G.infW); setText('scT', G.infZ + ' ZOMBIES'); }
+  else if (G.gm === 'world' && G.alien) { const A = G.alien, k = G.king; setText('scCT', 'CORES ' + A.cores + '/' + ALIEN_CORES); setText('scT', me.y > SHIP.y - 20 ? (k && k.alive ? 'KING ' + Math.max(0, Math.ceil(k.hp / k.maxHp * 100)) + '%' : 'VICTORY') : A.tele ? 'TELEPORTER READY' : A.cores >= ALIEN_CORES ? 'BUILD TELEPORTER' : 'FIND OUTPOSTS'); }
   else if (G.gm === 'world') { setText('scCT', 'KILLS ' + me.kills); setText('scT', Math.round(Math.hypot(me.x, me.z)) + ' M'); }
   else if (G.gm === 'ffa') { let top = 0; for (const a of G.actors.values()) top = Math.max(top, a.kills); setText('scCT', 'YOU ' + me.kills); setText('scT', 'TOP ' + top + ' / ' + FFA_LIMIT); }
   else if (G.gm === 'gg') { let top = 0; for (const a of G.actors.values()) top = Math.max(top, a.kills); const L = GG_LADDER.length; setText('scCT', 'LEVEL ' + Math.min(me.kills + 1, L) + '/' + L); setText('scT', 'TOP ' + Math.min(top + 1, L)); }
@@ -9487,7 +9511,7 @@ function update(dt) {
   const me = G.me, L = G.level; if (!me || !L) return;
   updatePlayer(dt); updateWeapon(dt);
   if (G.gm === 'gg' && me.alive) { const gw = ggWeapon(me.kills); if (me.cur !== gw && me.cur !== 0) selectWeapon(gw); }
-  infTick(dt); worldTick(dt);
+  infTick(dt); worldTick(dt); alienTick(dt);
   if (isAuth() && !me.alive && T >= me.respawnAt) respawn(me);
   impBudget = 0; regenTick(dt);
   for (const a of G.actors.values()) { if (a.remote) updateRemote(a, dt); else if (a.bot) updateBot(a, dt); }
@@ -9932,7 +9956,8 @@ bossEl.style.cssText = 'position:fixed;left:50%;top:92px;transform:translateX(-5
 bossEl.innerHTML = '<div style="letter-spacing:.25em;font-size:19px;color:#ff6a4a">MUTANT ZOMBIE</div><div style="height:16px;background:rgba(0,0,0,.6);border:2px solid #3a0d0d;border-radius:4px;overflow:hidden;margin:3px 0"><div id="bossFill" style="height:100%;width:100%;background:linear-gradient(#ff4a32,#8d1410)"></div></div><div id="bossWhere"></div>';
 document.body.appendChild(bossEl);
 function bossHud() {
-  const me = G.me, a = G.mode === 'play' && !G.cine && me ? findBoss() : null;
+  const me = G.me, a = G.mode === 'play' && !G.cine && me ? (findBoss() || (G.king && G.king.alive && me.y > SHIP.y - 20 && (G.king.aggro || Math.hypot(G.king.x - me.x, G.king.z - me.z) < 70) ? G.king : null)) : null;
+  if (a) bossEl.firstChild.textContent = a.king ? 'ALIEN KING' : 'MUTANT ZOMBIE';
   bossEl.style.display = a ? 'block' : 'none'; if (!a) return;
   $('bossFill').style.width = clamp((a.hp / (a.maxHp || 1)) * 100, 0, 100) + '%';
   setText('bossWhere', `At X ${Math.round(a.x)}, Z ${Math.round(a.z)}  •  ${Math.round(Math.hypot(a.x - me.x, a.z - me.z))} m away  •  You: X ${Math.round(me.x)}, Z ${Math.round(me.z)}`);
@@ -11036,7 +11061,7 @@ function labSpot(cx, cz) {
 function labBlocked(x, z) {
   const L = G.level, i = Math.floor(x / CELL), j = Math.floor(z / CELL), m = 4;
   if (L.settlementsNear && L.settlementsNear(i, j, m + 2).some((q) => i >= q.i0 - m && j >= q.j0 - m && i <= q.i0 + q.w + m && j <= q.j0 + q.h + m)) return true;
-  if (L.campAt) for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const c = L.campAt(Math.floor(x / (CH * CELL)) + a, Math.floor(z / (CH * CELL)) + b); if (c && Math.hypot(c.x - x, c.z - z) < 30) return true; }
+  if (L.campAt) for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const c = L.campAt(Math.floor(x / 32) + a, Math.floor(z / 32) + b); if (c && Math.hypot(c.x - x, c.z - z) < 30) return true; }
   return L.waterAt(x, z) || (L.mountainMask && L.mountainMask(x, z) > 0.4);
 }
 function labSpotRaw(cx, cz) {
@@ -11534,6 +11559,7 @@ function useF() {
   const me = G.me; if (!me || !me.alive || G.drive) return false;
   if (me.slp) { wakeUp(); return true; }
   if (G.chestOpen) { G.chestOpen = null; chestHud(); return true; }
+  if (alienUseF()) return true;
   if (RoboticsSystem.useKey(keys.has('ShiftLeft') || keys.has('ShiftRight'))) return true;
   if (useSurvivor()) return true;
   const cart = aimedCart(me); if (cart) { cartSend({ t: 'cart', op: 'push', id: cart.id, dx: -Math.sin(me.yaw), dz: -Math.cos(me.yaw) }); showMsg(cart.on ? 'Cart stopped' : 'Cart rolling', 900); sound.play('imp_wood', { pos: { x: cart.x, z: cart.z }, vol: 0.8 }); return true; }
@@ -11691,6 +11717,223 @@ function chestKey(c) {
 function spillChest(b) { if (b.k !== 'chest' || !isAuth() || !b.items) return; for (const e of b.items.splice(0)) spawnItem(e.k, b.x + rnd(-0.6, 0.6), b.z + rnd(-0.6, 0.6), { w: e.w, n: e.n, y: b.y + 0.9, vy: 1.5 }); }
 const buildExtra = (b) => ({ bh: b.bh || undefined, op: b.open ? 1 : undefined, it: b.items && b.items.length ? b.items : undefined });
 function applyExtra(b, q) { if (!b || !q) return; if (q.bh) b.bh = q.bh | 0; if (b.k === 'chest' && Array.isArray(q.it)) b.items = q.it.slice(0, CHEST_MAX).map(cleanEntry).filter(Boolean); if (q.op) setDoor(b, true); }
+
+/* ================================================================== */
+/* ALIEN INVASION mode: 5 alien outposts -> 5 cores -> teleporter ->   */
+/* the mothership (hallways full of aliens) -> the Alien King (spider) */
+/* ================================================================== */
+const SHIP = { x: 1500, z: 1500, y: 700, C: 6 };
+const SHIP_MAP = (() => {
+  const W = 26, H = 36, g = Array.from({ length: H }, () => new Array(W).fill(0)), rect = (c0, r0, c1, r1, v = 1) => { for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) g[r][c] = v; };
+  rect(9, 0, 13, 3); rect(11, 4, 11, 19); rect(3, 8, 10, 8); rect(1, 6, 3, 10); rect(12, 12, 20, 12); rect(19, 10, 23, 14);
+  rect(2, 11, 2, 20); rect(2, 20, 9, 20); rect(21, 15, 21, 21); rect(14, 21, 21, 21); rect(8, 20, 14, 22); rect(11, 23, 11, 23); rect(7, 24, 15, 32, 2);
+  return g;
+})();
+const SHIP_GROUPS = [[2, 8, 4], [21, 12, 4], [11, 7, 2], [11, 14, 3], [2, 16, 3], [11, 21, 5], [5, 20, 2], [21, 17, 3], [16, 21, 2]];
+const shipPos = (c, r) => ({ x: SHIP.x + (c + 0.5) * SHIP.C, z: SHIP.z + (r + 0.5) * SHIP.C });
+const SHIP_START = shipPos(11, 2), SHIP_PAD = shipPos(9, 1), ARENA = shipPos(11, 28);
+const ALIEN_CORES = 5, KING_HP = 6500;
+const glowMat = (c, o = 1) => new THREE.MeshBasicMaterial({ color: c, transparent: o < 1, opacity: o, fog: false, depthWrite: o >= 1 });
+
+function alienInit() {
+  alienClear();
+  const L = G.level, A = G.alien = { cores: 0, looted: new Set(), tele: null, won: false, sites: [], built: new Map(), groups: [], acid: [], sendT: 0, shipBoxes: [], telMesh: null, padMesh: null, tt: 0, rt: 0, hint: 0 };
+  const R = labRng(((L.seed | 0) * 2654435761 + 77) >>> 0);
+  for (let i = 0; i < ALIEN_CORES; i++) {
+    const base = (i / ALIEN_CORES) * 6.283 + R() * 0.6; let best = null, bs = 1e9;
+    for (let n = 0; n < 120; n++) {
+      const a = base + (R() - 0.5) * 0.5, r = 230 + R() * 260 + n * 1.5, x = onGrid(Math.cos(a) * r), z = onGrid(Math.sin(a) * r);
+      if (labBlocked(x, z) || A.sites.some((s) => Math.hypot(s.x - x, s.z - z) < 140)) continue;
+      const h = [[-5, -5], [5, -5], [-5, 5], [5, 5], [0, 0]].map(([p, q]) => L.terrainH(x + p, z + q)), sc = Math.max(...h) - Math.min(...h);
+      if (sc < bs) { bs = sc; best = { x, z, y: Math.max(...h) - 0.05 }; } if (sc < 0.6) break;
+    }
+    if (!best) { const x = onGrid(Math.cos(base) * 300), z = onGrid(Math.sin(base) * 300); best = { x, z, y: L.terrainH(x, z) }; }
+    best.i = i; best.guard = false; A.sites.push(best);
+  }
+  alienBuildShip();
+  G.king = alienMakeKing(); G.king.x = G.king.tx = ARENA.x; G.king.z = G.king.tz = ARENA.z; G.king.y = G.king.ty = SHIP.y; G.king.home = { x: ARENA.x, z: ARENA.z };
+  for (const [c, r, n] of SHIP_GROUPS) { const p = shipPos(c, r); A.groups.push({ x: p.x, z: p.z, n, done: false }); }
+}
+function alienClear() {
+  const A = G.alien;
+  if (A) { for (const b of A.shipBoxes) { try { G.level.removeDyn(b); } catch (e) { /* level gone */ } } if (A.ship) scene.remove(A.ship); for (const m of A.built.values()) scene.remove(m.g); if (A.telMesh) scene.remove(A.telMesh); if (A.padMesh) scene.remove(A.padMesh); for (const p of A.acid) if (p.m) scene.remove(p.m); }
+  if (G.king) { scene.remove(G.king.mesh); G.king = null; }
+  G.alien = null; const o = document.getElementById('alienEnd'); if (o) o.style.display = 'none';
+}
+function alienBuildShip() {
+  const A = G.alien, g = new THREE.Group(), C = SHIP.C, M = SHIP_MAP, H = M.length, W = M[0].length, ht = (v) => (v === 2 ? 16 : 5), wallC = 0x3a3f4d, floorC = 0x1f232d, ceilC = 0x2a2f3b;
+  const add = (x0, x1, y0, y1, z0, z1, col) => { const m = ibox(x1 - x0, y1 - y0, z1 - z0, col, (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2); g.add(m); A.shipBoxes.push(G.level.addDyn({ x0, x1, y0, y1, z0, z1, type: 5, mesh: m })); };
+  const at = (c, r) => (r >= 0 && r < H && c >= 0 && c < W ? M[r][c] : 0), X = (c) => SHIP.x + c * C, Z = (r) => SHIP.z + r * C, Y = SHIP.y;
+  for (let r = 0; r < H; r++) { let c = 0; while (c < W) {   // floors and ceilings in runs
+    const v = at(c, r); if (!v) { c++; continue; } let e = c; while (e + 1 < W && at(e + 1, r) === v) e++;
+    add(X(c), X(e + 1), Y - 1, Y, Z(r), Z(r + 1), floorC); add(X(c), X(e + 1), Y + ht(v), Y + ht(v) + 1, Z(r), Z(r + 1), ceilC); c = e + 1;
+  } }
+  for (let r = 0; r <= H; r++) for (const dir of [-1, 1]) { let c = 0; while (c < W) {   // north/south walls in runs
+    const v = dir < 0 ? at(c, r) : at(c, r - 1), o = dir < 0 ? at(c, r - 1) : at(c, r); if (!v || o) { c++; continue; } let e = c; while (e + 1 < W && (dir < 0 ? at(e + 1, r) : at(e + 1, r - 1)) === v && !(dir < 0 ? at(e + 1, r - 1) : at(e + 1, r))) e++;
+    add(X(c), X(e + 1), Y, Y + ht(v), Z(r) - 0.3, Z(r) + 0.3, wallC); c = e + 1;
+  } }
+  for (let c = 0; c <= W; c++) for (const dir of [-1, 1]) { let r = 0; while (r < H) {   // east/west walls
+    const v = dir < 0 ? at(c, r) : at(c - 1, r), o = dir < 0 ? at(c - 1, r) : at(c, r); if (!v || o) { r++; continue; } let e = r; while (e + 1 < H && (dir < 0 ? at(c, e + 1) : at(c - 1, e + 1)) === v && !(dir < 0 ? at(c - 1, e + 1) : at(c, e + 1))) e++;
+    add(X(c) - 0.3, X(c) + 0.3, Y, Y + ht(v), Z(r), Z(e + 1), wallC); r = e + 1;
+  } }
+  for (const [dx, dz] of [[-12, -12], [12, -12], [-12, 12], [12, 12]]) add(ARENA.x + dx - 1.5, ARENA.x + dx + 1.5, Y, Y + 16, ARENA.z + dz - 1.5, ARENA.z + dz + 1.5, 0x2f3340);   // arena pillars
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) { const v = at(c, r); if (v && (c + r) % 3 === 0) { const p = shipPos(c, r), m = new THREE.Mesh(new THREE.BoxGeometry(C * 0.5, 0.15, 0.5), glowMat(v === 2 ? 0xb455ff : 0x55ffb0)); m.position.set(p.x, Y + ht(v) - 0.12, p.z); g.add(m); } }
+  A.ship = g; scene.add(g);
+}
+function alienMakeKing() {
+  const g = new THREE.Group(), body = new THREE.MeshLambertMaterial({ color: 0x2b1b3a }), dark = new THREE.MeshLambertMaterial({ color: 0x160e1f }), glow = glowMat(0x6bff8a);
+  const sph = (r, mat, sx, sy, sz, x, y, z) => { const m = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), mat); m.scale.set(sx, sy, sz); m.position.set(x, y, z); g.add(m); return m; };
+  sph(1.6, body, 1.2, 0.9, 1.5, 0, 2.5, 0); const ab = sph(2.1, dark, 1, 0.95, 1.35, 0, 2.7, 3); sph(0.9, body, 1, 1, 1, 0, 2.5, -2.0);
+  for (let i = 0; i < 5; i++) sph(0.28, glow, 1, 0.5, 1.6, (i - 2) * 0.7, 4.5 - Math.abs(i - 2) * 0.15, 3 + i * 0.1);
+  for (let i = 0; i < 6; i++) sph(0.14 + (i < 2 ? 0.08 : 0), glowMat(0xff3b3b), 1, 1, 1, (i % 3 - 1) * 0.42, 2.85 + (i < 3 ? 0.3 : 0), -2.8);
+  for (const s of [-1, 1]) { const f = new THREE.Mesh(new THREE.ConeGeometry(0.22, 1.4, 8), new THREE.MeshLambertMaterial({ color: 0xcfd4c0 })); f.position.set(s * 0.4, 1.7, -2.8); f.rotation.x = Math.PI; g.add(f); }
+  const legs = [];
+  for (let i = 0; i < 8; i++) {
+    const side = i < 4 ? 1 : -1, k = i % 4, ang = (side > 0 ? 0 : Math.PI) + (k - 1.5) * 0.45 * side * -1, hip = new THREE.Group(); hip.position.set(0, 2.6, (k - 1.5) * 0.7); hip.rotation.y = side > 0 ? -(k - 1.5) * 0.42 : Math.PI + (k - 1.5) * 0.42;
+    const up = new THREE.Group(); up.rotation.z = 0.85; const u = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.35, 0.35), dark); u.position.x = 1.7; up.add(u);
+    const kn = new THREE.Group(); kn.position.x = 3.4; kn.rotation.z = -1.9; const l = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.28, 0.28), body); l.position.x = 2.3; kn.add(l); up.add(kn); hip.add(up); g.add(hip); legs.push({ hip, up, kn, base: hip.rotation.y, ph: i * 0.8 });
+  }
+  g.scale.setScalar(1.25); scene.add(g);
+  return { king: true, mesh: g, legs, ab, x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 0, yaw: 0, tyaw: 0, hp: KING_HP, maxHp: KING_HP, alive: true, aggro: false, st: 0, moving: 0, name: 'Alien King', atk: 0, spit: 3, slam: 6, ph: 1, bite: 0, w: 0, dieT: 0 };
+}
+const alienKingPlayers = () => [...G.actors.values()].filter((a) => !a.bot && !a.zmb && a.alive && a.y > SHIP.y - 4 && Math.hypot(a.x - ARENA.x, a.z - ARENA.z) < 60);
+function alienOutpostBuild(s) {
+  const g = new THREE.Group(), core = new THREE.Mesh(new THREE.OctahedronGeometry(0.55), glowMat(0x39ff7a));
+  g.add(ibox(10, 0.5, 10, 0x2b2f3a, 0, 0.1, 0), ibox(1.3, 1.0, 1.3, 0x3a2f55, 0, 0.7, 0));
+  for (const [x, z] of [[-4, -4], [4, -4], [-4, 4], [4, 4]]) { g.add(ibox(0.7, 4.2, 0.7, 0x3a2f55, x, 2.2, z)); const t = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.5, 0.9), glowMat(0xb455ff)); t.position.set(x, 4.5, z); g.add(t); }
+  core.position.y = 1.9; g.add(core); const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 60, 8, 1, true), glowMat(0x55ff99, 0.22)); beam.position.y = 30; g.add(beam);
+  g.position.set(s.x, s.y, s.z); scene.add(g); return { g, core, beam };
+}
+function alienPadBuild(x, y, z, col) {
+  const g = new THREE.Group(); g.add(ibox(3.8, 0.2, 3.8, 0x20242e, 0, 0.1, 0));
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(1.4, 0.13, 8, 28), glowMat(col)); ring.rotation.x = Math.PI / 2; ring.position.y = 0.35; g.add(ring);
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.35, 0.05, 24), glowMat(col, 0.35)); disc.position.y = 0.3; g.add(disc);
+  const col2 = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 9, 16, 1, true), glowMat(col, 0.16)); col2.position.y = 4.6; g.add(col2);
+  g.position.set(x, y, z); scene.add(g); g.userData.ring = ring; return g;
+}
+function alienSend(force) {
+  const A = G.alien; if (!A || G.role !== 'host') return;
+  P2P.send({ t: 'alst', c: A.cores, l: [...A.looted], te: A.tele ? [A.tele.x, A.tele.y, A.tele.z] : 0, w: A.won ? 1 : 0 });
+}
+function alienApply(m, who) {
+  const A = G.alien; if (!A || !who || !isAuth()) return;
+  if (m.op === 'core') {
+    const s = A.sites[m.i | 0]; if (!s || A.looted.has(s.i) || Math.hypot(s.x - who.x, s.z - who.z) > 8) return;
+    A.looted.add(s.i); A.cores = A.looted.size; feed(`<span style="color:#7dffd9">${esc(who.name)} took an alien core (${A.cores}/${ALIEN_CORES})</span>`); showMsg('Alien core ' + A.cores + '/' + ALIEN_CORES, 2200); if (A.cores >= ALIEN_CORES) { showMsg('All cores found! Look down and press F to build the teleporter', 5000); if (G.role === 'host') P2P.send({ t: 'boss', text: 'All 5 alien cores found! Look down and press F to build the teleporter.' }); }
+    alienGuard(s); alienSend();
+  } else if (m.op === 'tele') {
+    const x = +m.x, y = +m.y, z = +m.z; if (A.cores < ALIEN_CORES || A.tele || ![x, y, z].every(Number.isFinite) || Math.hypot(x - who.x, z - who.z) > 8) return;
+    A.tele = { x, y, z }; alienSend(); feed(`<span style="color:#7dffd9">${esc(who.name)} built the teleporter to the alien ship!</span>`); if (G.role === 'host') P2P.send({ t: 'boss', text: 'The teleporter is ready - step in to reach the alien mothership.' });
+  }
+}
+function alienGuard(s) {   // a few aliens appear when somebody takes the core
+  if (!isAuth()) return; const n = 3 + Math.floor(Math.random() * 2);
+  for (let i = 0; i < n; i++) { const a = Math.random() * 6.28, x = s.x + Math.cos(a) * 12, z = s.z + Math.sin(a) * 12; alienSpawn(x, z, G.level.surfaceY(x, z), s.x, s.z); }
+}
+function alienSpawn(x, z, y, tx, tz) {
+  const a = spawnZombie({ x, z, y }, { kind: 'A' }); a.maxHp = a.hp = 120; a.name = 'Alien'; if (a.ai) { a.ai.dormant = false; a.dormant = false; a.buried = false; a.ai.last = { x: tx, z: tz }; a.ai.chaseUntil = T + 40; } return a;
+}
+function alienUseF() {
+  const A = G.alien, me = G.me; if (!A || !me || !me.alive) return false;
+  for (const s of A.sites) if (!A.looted.has(s.i) && me.y < SHIP.y - 20 && Math.hypot(s.x - me.x, s.z - me.z) < 4) { if (isAuth()) alienApply({ op: 'core', i: s.i }, me); else if (hostId) P2P.send({ t: 'alq', op: 'core', i: s.i }, hostId); sound.play('pickup', { vol: 0.9 }); return true; }
+  if (A.cores >= ALIEN_CORES && !A.tele && me.pitch < -0.6 && me.y < SHIP.y - 20) {
+    const x = me.x - Math.sin(me.yaw) * 3, z = me.z - Math.cos(me.yaw) * 3, y = G.level.surfaceY(x, z), m = { op: 'tele', x, y, z };
+    if (isAuth()) alienApply(m, me); else if (hostId) P2P.send({ t: 'alq', ...m }, hostId); return true;
+  }
+  return false;
+}
+function alienKingDamage(d, by) {
+  const k = G.king, A = G.alien; if (!k || !k.alive || !isAuth() || !A) return; k.hp -= d; k.aggro = true;
+  if (k.hp <= 0) { k.hp = 0; k.alive = false; A.won = true; if (G.role === 'host') P2P.send({ t: 'kingx' }); alienWin(by); alienSend(); }
+}
+function kingImpact(sh, wid, opt, hx, hy, hz, dx, dy, dz) {
+  const w = WEAPONS[wid]; fx.sparks(hx, hy, hz, -dx, -dy, -dz, 6); if (!opt.quiet && impBudget < 3) { impBudget++; sound.play('imp_metal', { pos: { x: hx, z: hz }, vol: 0.6 }); }
+  if (!sh.local) return; hitMarker(false); const dmg = Math.round((opt.alt && w.dmgAlt ? w.dmgAlt : w.dmg) * UPM.dmg());
+  if (isAuth()) alienKingDamage(dmg, myId); else if (hostId) P2P.send({ t: 'kh', d: dmg }, hostId);
+}
+function alienWin(by) {
+  const k = G.king; if (k) { fx.explosion(k.x, k.y + 4, k.z, 5); fx.explosion(k.x, k.y + 3, k.z, 3.5, [0.45, 1, 0.55]); sound.play('explosion', { pos: { x: k.x, z: k.z }, vol: 2.2 }); k.mesh.visible = false; }
+  let o = document.getElementById('alienEnd');
+  if (!o) { o = document.createElement('div'); o.id = 'alienEnd'; o.style.cssText = 'position:fixed;inset:0;z-index:80;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:rgba(4,12,8,.82);color:#9dffc0;font:700 clamp(28px,6vw,64px) Rajdhani,system-ui,sans-serif;letter-spacing:.12em;text-align:center'; o.innerHTML = '<div>THE ALIEN KING IS DEAD</div><div style="font-size:.45em;color:#fff;letter-spacing:.2em">YOU BEAT THE ALIEN INVASION</div><button style="font:700 20px Rajdhani,system-ui,sans-serif;padding:10px 28px;border-radius:8px;border:2px solid #7dffb0;background:#0f2a1c;color:#fff;cursor:pointer">Back to menu</button>'; o.querySelector('button').onclick = () => { o.style.display = 'none'; if (G.mp) leaveRoom(); else quitToMenu(); }; document.body.appendChild(o); }
+  o.style.display = 'flex'; if (document.exitPointerLock) document.exitPointerLock();
+}
+function alienNet(m, from) {
+  const A = G.alien; if (!A) return;
+  switch (m.t) {
+    case 'alst': if (G.role === 'client' && from === hostId) { A.cores = m.c | 0; A.looted = new Set(m.l || []); A.tele = Array.isArray(m.te) ? { x: m.te[0], y: m.te[1], z: m.te[2] } : null; if (m.w && !A.won) { A.won = true; if (G.king) { G.king.alive = false; } alienWin(0); } } break;
+    case 'alq': if (G.role === 'host') { const a = getActor(from); if (a && a.alive) alienApply(m, a); } break;
+    case 'kh': if (G.role === 'host') alienKingDamage(clamp(+m.d || 0, 0, 260), from); break;
+    case 'king': if (G.role === 'client' && from === hostId && G.king) { const k = G.king, s = m.s; k.tx = s[0]; k.tz = s[1]; k.tyaw = s[2]; k.hp = s[3]; k.maxHp = s[4]; k.st = s[5]; k.ty = s[6]; k.aggro = !!s[7]; k.ph = s[8] | 0; } break;
+    case 'kp': if (G.role === 'client' && from === hostId) alienAcid(m.p, false); break;
+    case 'kingx': if (G.role === 'client' && from === hostId && !A.won) { A.won = true; if (G.king) G.king.alive = false; alienWin(0); } break;
+  }
+}
+function alienAcid(p, own) {
+  const A = G.alien; if (!A) return; const m = new THREE.Mesh(new THREE.SphereGeometry(0.45, 10, 8), glowMat(0x7dff3a)); m.position.set(p[0], p[1], p[2]); scene.add(m);
+  A.acid.push({ m, x: p[0], y: p[1], z: p[2], vx: p[3], vy: p[4], vz: p[5], t: 0, own });
+}
+function alienTick(dt) {
+  const A = G.alien, me = G.me, L = G.level; if (!A || !me || !L || G.gm !== 'world') return; const host = isAuth();
+  A.tt += dt; A.rt = Math.max(0, A.rt - dt);
+  // outposts build in when near, and drop out when far
+  for (const s of A.sites) {
+    const d = Math.hypot(s.x - me.x, s.z - me.z), b = A.built.get(s.i), near = d < 230 && me.y < SHIP.y - 20;
+    if (near && !b) A.built.set(s.i, { ...alienOutpostBuild(s) }); else if (!near && b) { scene.remove(b.g); A.built.delete(s.i); }
+    const q = A.built.get(s.i); if (q) { const got = A.looted.has(s.i); q.core.visible = !got; q.beam.visible = !got; q.core.rotation.y += dt * 1.8; q.core.position.y = 1.9 + Math.sin(A.tt * 2 + s.i) * 0.12; }
+    if (host && !s.guard && d < 70 && me.y < SHIP.y - 20) { s.guard = true; for (let i = 0; i < 3; i++) { const a = i * 2.1 + Math.random(), x = s.x + Math.cos(a) * 14, z = s.z + Math.sin(a) * 14; if (L.chunks && L.chunks.has(Math.floor(x / 32) + ',' + Math.floor(z / 32))) alienSpawn(x, z, L.surfaceY(x, z), s.x, s.z); } }
+    if (!A.looted.has(s.i) && d < 4 && me.y < SHIP.y - 20 && T - A.hint > 2.5) { A.hint = T; showMsg('Press F to take the alien core', 1800); }
+  }
+  // the teleporter and the way back
+  if (A.tele && !A.telMesh) A.telMesh = alienPadBuild(A.tele.x, A.tele.y, A.tele.z, 0x37c8ff);
+  if (A.tele && !A.padMesh) A.padMesh = alienPadBuild(SHIP_PAD.x, SHIP.y, SHIP_PAD.z, 0xffb347);
+  for (const p of [A.telMesh, A.padMesh]) if (p) p.userData.ring.rotation.z += dt * 2;
+  if (me.alive && A.tele && A.rt <= 0) {
+    const inShip = me.y > SHIP.y - 20;
+    if (!inShip && Math.hypot(me.x - A.tele.x, me.z - A.tele.z) < 1.8 && Math.abs(me.y - A.tele.y) < 2.5) { A.tp = (A.tp || 0) + dt; if (A.tp > 1) { A.tp = 0; A.rt = 3; for (let cz = Math.floor(SHIP.z / 32); cz <= Math.floor((SHIP.z + 216) / 32); cz++) for (let cx = Math.floor(SHIP.x / 32); cx <= Math.floor((SHIP.x + 156) / 32); cx++) L.ensureChunk(cx, cz); placeAt(me, { x: SHIP_START.x, y: SHIP.y + 0.1, z: SHIP_START.z }); me.spawnAt = null; showMsg('Welcome aboard the alien mothership. Find the Alien King.', 4000); sound.play('zap', { vol: 0.9 }); } }
+    else if (inShip && Math.hypot(me.x - SHIP_PAD.x, me.z - SHIP_PAD.z) < 1.8) { A.tp = (A.tp || 0) + dt; if (A.tp > 1) { A.tp = 0; A.rt = 3; L.preload(A.tele.x, A.tele.z, 1); placeAt(me, { x: A.tele.x + 3, y: A.tele.y + 0.1, z: A.tele.z }); me.spawnAt = null; sound.play('zap', { vol: 0.9 }); } }
+    else A.tp = 0;
+  }
+  // king: animation on every peer, brain only on the host
+  const k = G.king; if (k && k.alive) {
+    if (!host) { const f = Math.min(1, dt * 8); k.x += (k.tx - k.x) * f; k.z += (k.tz - k.z) * f; k.y += (k.ty - k.y) * f; let dy = k.tyaw - k.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); k.yaw += dy * f; }
+    k.mesh.position.set(k.x, k.y, k.z); k.mesh.rotation.y = k.yaw; const mv = host ? k.moving : Math.min(1, Math.hypot(k.tx - k.x, k.tz - k.z) * 3);
+    for (const l of k.legs) { const s = Math.sin(A.tt * 7 + l.ph) * mv; l.hip.rotation.y = l.base + s * 0.28; l.up.rotation.z = 0.85 + Math.max(0, Math.cos(A.tt * 7 + l.ph)) * 0.25 * mv; }
+    k.ab.scale.y = 0.95 + Math.sin(A.tt * 2) * 0.03 + (k.st === 2 ? 0.2 : 0); k.mesh.position.y += k.st === 2 ? Math.sin(A.tt * 30) * 0.05 : 0;
+  }
+  if (host) alienHost(dt);
+  for (let i = A.acid.length - 1; i >= 0; i--) {
+    const p = A.acid[i]; p.t += dt; p.vy -= 12 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.m.position.set(p.x, p.y, p.z); let dead = p.t > 5;
+    if (host && p.own) for (const h of alienKingPlayers()) if (Math.hypot(h.x - p.x, h.y + 0.9 - p.y, h.z - p.z) < 1.5) { damageActor(h, null, 22, 0, false, [0, 0, 0], [h.x, h.y + 1, h.z], null, 'torso'); dead = true; break; }
+    if (p.y < SHIP.y + 0.2 && p.t > 0.05) dead = true;
+    if (dead) { fx.sparks(p.x, Math.max(p.y, SHIP.y + 0.2), p.z, 0, 1, 0, 8); scene.remove(p.m); A.acid.splice(i, 1); }
+  }
+}
+function alienHost(dt) {
+  const A = G.alien, k = G.king, L = G.level;
+  A.sendT -= dt; if (G.role === 'host' && A.sendT <= 0) { A.sendT = 0.1; A.sendN = (A.sendN || 0) + 1; if (A.sendN % 30 === 0) alienSend(); if (k) P2P.send({ t: 'king', s: [+k.x.toFixed(1), +k.z.toFixed(1), +k.yaw.toFixed(2), Math.round(k.hp), k.maxHp, k.st, +k.y.toFixed(1), k.aggro ? 1 : 0, k.ph] }); }
+  // alien groups in the hallways wake when somebody comes near
+  const inShip = [...G.actors.values()].filter((a) => !a.bot && !a.zmb && a.alive && a.y > SHIP.y - 4);
+  if (inShip.length) for (const g of A.groups) {
+    if (g.done || !inShip.some((h) => Math.hypot(h.x - g.x, h.z - g.z) < 34)) continue; g.done = true;
+    for (let i = 0; i < g.n; i++) { const a = alienSpawn(g.x + (i % 3 - 1) * 2, g.z + (Math.floor(i / 3) - 0.5) * 2, SHIP.y + 0.1, g.x, g.z); const h = inShip[0]; if (a.ai) a.ai.last = { x: h.x, z: h.z }; }
+  }
+  if (!k || !k.alive) return;
+  const hs = alienKingPlayers(); k.moving = 0; if (!hs.length) { if (!k.aggro || k.hp >= k.maxHp) { k.st = 0; return; } }
+  let tg = null, bd = 1e9; for (const h of hs) { const d = Math.hypot(h.x - k.x, h.z - k.z); if (d < bd) { bd = d; tg = h; } }
+  if (!tg) { k.st = 0; return; } if (!k.aggro && bd < 38) { k.aggro = true; showMsg('THE ALIEN KING AWAKENS!', 3000); if (G.role === 'host') P2P.send({ t: 'boss', text: 'THE ALIEN KING AWAKENS!' }); } if (!k.aggro) return;
+  const frac = k.hp / k.maxHp, ph = frac < 0.33 ? 3 : frac < 0.66 ? 2 : 1;
+  if (ph > k.ph) { k.ph = ph; const n = ph === 2 ? 5 : 7; showMsg('The King calls its brood!', 2500); for (let i = 0; i < n; i++) { const a = i / n * 6.28, x = ARENA.x + Math.cos(a) * 20, z = ARENA.z + Math.sin(a) * 20; alienSpawn(x, z, SHIP.y + 0.1, tg.x, tg.z); } }
+  const sp = [0, 4.2, 5.4, 6.6][ph], dx = tg.x - k.x, dz = tg.z - k.z, d = Math.hypot(dx, dz) || 1; k.yaw = Math.atan2(-dx, -dz) + Math.PI;
+  k.atk -= dt; k.spit -= dt; k.slam -= dt; k.bite -= dt;
+  if (k.st === 2) { k.w -= dt; if (k.w <= 0) { k.st = 0; for (const h of hs) if (Math.hypot(h.x - k.x, h.z - k.z) < 11 && h.y < SHIP.y + 1.6) damageActor(h, null, 45, 0, false, [0, 0, 0], [h.x, h.y + 1, h.z], null, 'torso'); fx.explosion(k.x, SHIP.y + 0.5, k.z, 3); sound.play('explosion', { pos: { x: k.x, z: k.z }, vol: 1.6 }); } return; }
+  if (ph === 3 && k.slam <= 0 && bd < 14) { k.slam = 8; k.st = 2; k.w = 1.0; return; }
+  if (d > 4.5) { const nx = clamp(k.x + dx / d * sp * dt, ARENA.x - 25, ARENA.x + 25), nz = clamp(k.z + dz / d * sp * dt, ARENA.z - 25, ARENA.z + 25); k.x = nx; k.z = nz; k.moving = 1; k.st = 1; } else k.st = 0;
+  if (bd < 6.5 && k.bite <= 0) { k.bite = 1.1; for (const h of hs) if (Math.hypot(h.x - k.x, h.z - k.z) < 6.8) damageActor(h, null, 28, 0, false, [dx / d, 0.2, dz / d], [h.x, h.y + 1, h.z], null, 'torso'); }
+  if (k.spit <= 0 && bd > 6) {
+    k.spit = [0, 5, 2.6, 1.5][ph]; const n = ph === 3 ? 3 : 1;
+    for (let i = 0; i < n; i++) { const a = (i - (n - 1) / 2) * 0.22, c = Math.cos(a), s = Math.sin(a), ux = dx / d, uz = dz / d, vx = (ux * c - uz * s) * 18, vz = (ux * s + uz * c) * 18, p = [k.x, SHIP.y + 5, k.z, vx, 5 + (bd / 18) * 6, vz]; alienAcid(p, true); if (G.role === 'host') P2P.send({ t: 'kp', p }); }
+  }
+}
 
 window.__game = { makeBuild, genFuel, genTick, labBreakKey, clickTrigger: () => { trigger = true; }, driveStep, spawnCar, enterCar, punchGround, mineSwing, useHeld, crSpawnAt, plantHeld, stowHeld, sortBag, farmOf, applySnap, fireRay, robotSend, CreativeUI, ultraApply, existingFarm, farmOf, cfg, RoboticsSystem, RobotBuilderUI, robotList, buildRobotMesh, cleanBlueprint, robotStats, robotCost, robotApply, robotSave, pouch, gainPart, spendMat, labSpot, aimedRobot, cartList, cartApply, cartClear, makeCartSave: () => cartSave(), rayRail: () => aimedRail(G.me), startBloodMoon, spawnSurvivor, spawnBoss, igniteAt, ACH, achStat, achData: () => achData, svSave, svIdx, svGet, endMatch, applyGfx, cfg, startSP, spawnZombie, launchRocket, rocketBoom, stepSurf, ZK, makeBuild, pieceBoxes, mineSwing, addMat, PIECES, WEAPONS, selectWeapon, fx, WX, wxKind, chatShow, sendChat, openChat, closeChat, toggleMap, drawMap, useHeld, takeHeld, TRK_KEYS, rebuildRig, lookOf, cleanText, SKINS, killActor, grabItem, hitActor, fireRay, ufoExplode, ufoSync, ufoDamage, throwEbomb, canHurt, sound, hitBuild, impactFx, spawnZombie, zvoice, G, cfg, save, UPS, buyUpgrade, award, openShop, openSettings, applyCfg, renderSettings, fx, MP, P2P, CG, selectWeapon, selectSlot, createRoom, joinRoom, quickPlay, startSP, balanceBots, humans, shootOnce, startReload, bloodAt, damageActor, killActor, onNet, setPaused, showPanel, showTitle, setTrigger: (v) => { trigger = v; }, getT: () => T, keys, spawnItem, dropCurrent, useHeld, takeHeld, handRelease, itemsTick, dropLoot, spawnZombie, spawnAlly, balanceParty, playOpen, spawnCar, enterCar, exitCar, felTree, chopTree, punchGround, digCellNet, climbTick, zClimb, placeBuild, ghostSet, ghostTick, makeBuild, addLog, logSwing, bmOpen, bmMove, bmClose, IK };
 
